@@ -237,7 +237,7 @@ export async function run(name: string, args: any = {}) {
   const c = registry.get(name)
   if (!c) return
   if (c.enabled && !c.enabled()) { toast(app.ws?.readonly ? "This workspace is open read-only" : `${c.label}: not available now`, "warning"); return }
-  try { await store.exec(name, args) } catch (e) { toast(String((e as Error).message ?? e), "error") }
+  try { await store.exec(name, args) } catch (e) { toast(String((e as Error | undefined)?.message ?? e ?? "failed"), "error") }
 }
 
 // ------------------------------------------------------------------ palette and keys
