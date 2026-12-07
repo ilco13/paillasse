@@ -29,10 +29,11 @@ export class GraphView implements WinView {
     this.body = h("div", {class: "graph-body", tabindex: 0, "aria-label": "graph"})
     this.foot = h("div", {class: "graph-foot"})
     this.element = h("div", {class: "pane graph", "data-window": win.id}, this.head, this.body, this.foot)
+    // capture phase: BokehJS stops the contextmenu event inside the figure
     this.body.addEventListener("contextmenu", e => {
-      e.preventDefault()
+      e.preventDefault(); e.stopPropagation()
       selectionMenu(e.clientX, e.clientY, this.built?.ids ?? [])
-    })
+    }, true)
     this.element.addEventListener("pointerdown", () => { if (app.activeWin !== this.id) { app.activeWin = this.id; emit("active") } }, true)
     // drop a data browser selection onto the graph: adds a layer
     this.element.addEventListener("dragover", e => { if (e.dataTransfer?.types.includes(DRAG_TYPE)) { e.preventDefault(); this.element.classList.add("drop-hint") } })

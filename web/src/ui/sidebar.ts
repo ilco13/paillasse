@@ -45,8 +45,7 @@ function dataTab() {
   const box = h("div", {})
   const all = visibleIds()
   if (!all.length) {
-    box.append(h("p", {class: "muted"}, "Nothing loaded yet. Use ", h("b", {}, "Load data"), " (Ctrl+O) to choose technology → maskset → wafers → test plans."),
-      h("button", {class: "primary", onclick: () => store.exec("data.selector")}, "Load data…"))
+    box.append(h("p", {class: "muted"}, "Nothing loaded yet. Use ", h("b", {}, "File › Load data…"), " (Ctrl+O) to choose technology → maskset → wafers → test plans."))
     return box
   }
   const {f, error} = safeFilter(browser.text)

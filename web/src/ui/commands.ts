@@ -1,4 +1,4 @@
-// UI commands (REQ-CMD): menus, toolbar, command palette, keyboard shortcuts and the status bar.
+// UI commands (REQ-CMD): title bar (menus, undo/redo), command palette, keyboard shortcuts and the status bar.
 // Every entry calls a named command from the registry, so menus, keys and tests share one path.
 
 import {api, jobs} from "../api.ts"
@@ -61,21 +61,21 @@ export function registerUiCommands(openWs: OpenFn, closeWs: () => Promise<void>,
     await closeWs(); await api("quit", {}); document.body.innerHTML = "<p style='padding:2em'>Paillasse stopped. You can close this tab.</p>"
   }})
   // Edit
-  C({name: "edit.undo", label: "Undo", menu: "Edit", key: "Ctrl+Z", enabled: () => canEdit() && store.undoStack.length > 0, run: () => store.undo()})
-  C({name: "edit.redo", label: "Redo", menu: "Edit", key: "Ctrl+Y", enabled: () => canEdit() && store.redoStack.length > 0, run: () => store.redo()})
-  C({name: "selection.exclude", label: "Exclude selection", menu: "Edit", key: "Del", enabled: canEdit, run: () => excludeSelection()})
-  C({name: "selection.exclude_reason", label: "Exclude with a reason…", menu: "Edit", enabled: canEdit, run: () => excludeSelection(true)})
-  C({name: "selection.restore", label: "Restore", menu: "Edit", key: "Ctrl+R", enabled: canEdit, run: () => restoreSelection()})
-  C({name: "selection.delete", label: "Delete selection…", menu: "Edit", key: "Shift+Del", enabled: canEdit, run: () => deleteSelection()})
-  C({name: "selection.keep_only", label: "Keep only the selection", menu: "Edit", enabled: canEdit, run: () => keepOnly(among())})
-  C({name: "selection.all", label: "Select all", menu: "Edit", key: "Ctrl+A", run: () => selectAll(among())})
-  C({name: "selection.invert", label: "Invert selection", menu: "Edit", key: "Ctrl+I", run: () => invertSelection(among())})
-  C({name: "selection.clear", label: "Clear selection", menu: "Edit", key: "Esc", run: () => clearSelection()})
-  C({name: "selection.toggle_mode", label: "Selection mode: curve / point", menu: "Edit", key: "M", run: () => {
+  C({name: "edit.undo", label: "Undo", key: "Ctrl+Z", enabled: () => canEdit() && store.undoStack.length > 0, run: () => store.undo()})
+  C({name: "edit.redo", label: "Redo", key: "Ctrl+Y", enabled: () => canEdit() && store.redoStack.length > 0, run: () => store.redo()})
+  C({name: "selection.exclude", label: "Exclude selection", key: "Del", enabled: canEdit, run: () => excludeSelection()})
+  C({name: "selection.exclude_reason", label: "Exclude with a reason…", enabled: canEdit, run: () => excludeSelection(true)})
+  C({name: "selection.restore", label: "Restore", key: "Ctrl+R", enabled: canEdit, run: () => restoreSelection()})
+  C({name: "selection.delete", label: "Delete selection…", key: "Shift+Del", enabled: canEdit, run: () => deleteSelection()})
+  C({name: "selection.keep_only", label: "Keep only the selection", enabled: canEdit, run: () => keepOnly(among())})
+  C({name: "selection.all", label: "Select all", key: "Ctrl+A", run: () => selectAll(among())})
+  C({name: "selection.invert", label: "Invert selection", key: "Ctrl+I", run: () => invertSelection(among())})
+  C({name: "selection.clear", label: "Clear selection", key: "Esc", run: () => clearSelection()})
+  C({name: "selection.toggle_mode", label: "Selection mode: curve / point", key: "M", run: () => {
     selection.mode = selection.mode === "curve" ? "point" : "curve"
     toast(`Selection mode: ${selection.mode}`); emit("selection")
   }})
-  C({name: "selection.copy", label: "Copy values", menu: "Edit", key: "Ctrl+C", run: () => copyValues()})
+  C({name: "selection.copy", label: "Copy values", key: "Ctrl+C", run: () => copyValues()})
   // Analysis
   C({name: "analysis.clean", label: "Check cleaning flags…", menu: "Analysis", enabled: canEdit, run: () => cleaningDialog()})
   for (const r of ["Vt_maxgm", "Vt_cc", "SS", "Ion", "VBD"]) {
@@ -86,10 +86,11 @@ export function registerUiCommands(openWs: OpenFn, closeWs: () => Promise<void>,
   }
   C({name: "analysis.tddb", label: "TDDB analysis (CVS)", menu: "Analysis", enabled: canEdit, run: () => openWindow(newTddbWin(browser.text))})
   // Graph
-  C({name: "graph.plot_selection", label: "Plot the search", menu: "Graph", key: "Enter", enabled: canEdit, run: () => plotSelection()})
+  C({name: "graph.plot_selection", label: "Plot the search", key: "Enter", enabled: canEdit, run: () => plotSelection()})
+  // XY is the side bar's Plot button; the menu offers the other graph types
   for (const [t, label] of [["xy", "XY graph"], ["box", "Box plot"], ["cdf", "Cumulative distribution"], ["wafer", "Wafer map"]] as const)
-    C({name: `graph.new.${t}`, label: `New ${label}`, menu: "Graph", enabled: canEdit, run: () => plotSelection(t)})
-  C({name: "graph.new_from_selection", label: "Open the selection in a new graph", menu: "Graph", enabled: canEdit, run: () => {
+    C({name: `graph.new.${t}`, label: `New ${label}`, ...(t === "xy" ? {} : {menu: "Graph"}), enabled: canEdit, run: () => plotSelection(t)})
+  C({name: "graph.new_from_selection", label: "Open the selection in a new graph", enabled: canEdit, run: () => {
     const ids = [...selection.curves]
     if (!ids.length) return toast("Nothing selected", "warning")
     const d = smartDefaults(ids)
@@ -116,10 +117,10 @@ export function registerUiCommands(openWs: OpenFn, closeWs: () => Promise<void>,
   C({name: "window.mdi", label: "Floating windows (MDI mode) on/off", menu: "Window", run: () => { setMdi(!mdi.on); toast(mdi.on ? "MDI mode: windows float over the desktop" : "Docked mode: windows are tiled") }})
   C({name: "window.cascade", label: "Cascade windows (floating)", menu: "Window", run: () => cascade()})
   C({name: "window.tile", label: "Tile windows (docked)", menu: "Window", run: () => { for (const id of store.doc.order) dockWindow(id, false); tile() }})
-  C({name: "window.float", label: "Float the active window", menu: "Window", enabled: () => !!activeWin(), run: () => floatWindow(app.activeWin)})
-  C({name: "window.dock", label: "Dock the active window", menu: "Window", enabled: () => !!activeWin(), run: () => dockWindow(app.activeWin)})
+  C({name: "window.float", label: "Float the active window", enabled: () => !!activeWin(), run: () => floatWindow(app.activeWin)})
+  C({name: "window.dock", label: "Dock the active window", enabled: () => !!activeWin(), run: () => dockWindow(app.activeWin)})
   C({name: "window.fit", label: "Fit to screen", menu: "Window", run: () => fitToScreen()})
-  C({name: "window.close_active", label: "Close window", menu: "Window", key: "Ctrl+W", enabled: () => !!activeWin() && canEdit(),
+  C({name: "window.close_active", label: "Close window", key: "Ctrl+W", enabled: () => !!activeWin() && canEdit(),
     run: () => store.dispatch("window.close", {id: app.activeWin})})
   C({name: "window.close_all", label: "Close all windows", menu: "Window", enabled: canEdit, run: async () => {
     if (!store.doc.order.length) return
@@ -129,8 +130,8 @@ export function registerUiCommands(openWs: OpenFn, closeWs: () => Promise<void>,
   // View
   C({name: "view.sidebar", label: "Show/hide side bar", menu: "View", key: "Ctrl+B", run: () => toggleFixed("sidebar")})
   C({name: "view.inspector", label: "Show/hide inspector", menu: "View", key: "Ctrl+J", run: () => toggleFixed("inspector")})
-  C({name: "view.sidebar_side", label: "Move side bar to the other side", menu: "View", run: () => moveFixed("sidebar")})
-  C({name: "view.inspector_side", label: "Move inspector to the other side", menu: "View", run: () => moveFixed("inspector")})
+  C({name: "view.sidebar_side", label: "Move side bar to the other side", run: () => moveFixed("sidebar")})
+  C({name: "view.inspector_side", label: "Move inspector to the other side", run: () => moveFixed("inspector")})
   C({name: "view.theme", label: "Dark / light theme", menu: "View", run: () => setTheme(!app.dark)})
   C({name: "view.palette", label: "Command palette…", menu: "View", key: "Ctrl+K", run: () => palette()})
   C({name: "view.notifications", label: "Notifications…", menu: "View", run: () => notificationsDialog()})
@@ -147,9 +148,9 @@ export function registerUiCommands(openWs: OpenFn, closeWs: () => Promise<void>,
     foot: [h("button", {onclick: () => c(null)}, "Close")]}))})
 }
 
-// ------------------------------------------------------------------ menus, toolbar
+// ------------------------------------------------------------------ title bar
 
-const MENUS = ["File", "Edit", "Analysis", "Graph", "Window", "View", "Workflow", "Help"]
+const MENUS = ["File", "Analysis", "Graph", "Window", "View", "Workflow", "Help"]
 
 export function buildMenubar(el: HTMLElement) {
   el.innerHTML = ""
@@ -183,25 +184,18 @@ export function buildMenubar(el: HTMLElement) {
   document.addEventListener("click", closeAll)
 }
 
-const TOOLS: ([string, string, string] | "|")[] = [
-  ["workspace.open", "🗂", "Workspaces"], ["data.selector", "⤓", "Load data"], "|",
-  ["edit.undo", "↶", "Undo"], ["edit.redo", "↷", "Redo"], "|",
-  ["graph.plot_selection", "📈", "Plot"], ["graph.new.box", "▭", "Box"], ["graph.new.cdf", "∫", "CDF"], ["graph.new.wafer", "◎", "Wafer"], "|",
-  ["selection.toggle_mode", "◌", "Mode"], ["selection.exclude", "⊘", "Exclude"], ["selection.restore", "↺", "Restore"], "|",
-  ["analysis.extract.Vt_maxgm", "Vt", "Vt"], ["analysis.extract.SS", "SS", "SS"], ["analysis.tddb", "β", "TDDB"], "|",
-  ["report.export", "▤", "Report"],
-]
-
-export function buildToolbar(el: HTMLElement) {
+/** Right part of the title bar: undo/redo (their only buttons), then workspace and user. */
+export function buildTitleTools(el: HTMLElement) {
   const render = () => {
     el.innerHTML = ""
-    for (const t of TOOLS) {
-      if (t === "|") { el.append(h("span", {class: "sep"})); continue }
-      const c = registry.get(t[0])!
-      const label = t[0] === "selection.toggle_mode" ? `Mode: ${selection.mode}` : t[2]
-      el.append(h("button", {"data-cmd": t[0], title: `${c.label}${c.key ? ` (${c.key})` : ""}`, disabled: c.enabled ? !c.enabled() : false,
-        onclick: () => run(t[0])}, h("span", {class: "ico", "aria-hidden": "true"}, t[1]), label))
+    for (const [cmd, ico] of [["edit.undo", "↶"], ["edit.redo", "↷"]]) {
+      const c = registry.get(cmd)!
+      el.append(h("button", {class: "icon", "data-cmd": cmd, title: `${c.label} (${c.key})`, "aria-label": c.label,
+        disabled: c.enabled ? !c.enabled() : false, onclick: () => run(cmd)}, ico))
     }
+    el.append(h("span", {class: "grow"}),
+      h("span", {"data-title": "workspace", class: "ws-name"}, app.ws ? `${app.ws.owner}/${app.ws.name}${app.ws.readonly ? " (read-only)" : ""}` : "no workspace"),
+      h("span", {"data-title": "user"}, app.user, app.admin ? h("span", {class: "badge"}, "admin") : ""))
   }
   render()
   return render
@@ -373,15 +367,12 @@ export function buildStatusbar(el: HTMLElement) {
       h("span", {"data-status": "cursor"}, `x ${f(c.x)}  y ${f(c.y)}${c.y2 !== null ? `  y2 ${f(c.y2)}` : ""}`),
       h("span", {"data-status": "selection"}, `${selection.curves.size} selected (${selection.mode})`),
       h("span", {"data-status": "data"}, `${ids.length} curves · ${nEx} excluded`),
-      nFlag ? h("button", {"data-status": "flags", class: "warn-text", onclick: () => run("analysis.clean")}, `⚑ ${nFlag} flagged`) : "",
+      nFlag ? h("span", {"data-status": "flags", class: "warn-text", title: "Analysis › Check cleaning flags"}, `⚑ ${nFlag} flagged`) : "",
       h("span", {class: "grow"}),
       jobs.running ? h("span", {"data-status": "jobs"}, `⏳ ${jobs.running} job${jobs.running > 1 ? "s" : ""}`) : "",
-      h("span", {"data-status": "workspace"}, app.ws ? `${app.ws.owner}/${app.ws.name}${app.ws.readonly ? " (read-only)" : ""}` : "no workspace"),
       h("span", {"data-status": "sync", title: s.msg, class: s.state === "offline" ? "warn-text" : ""},
         {saved: "✓ saved", syncing: `⟳ saving${s.pending ? ` (${s.pending})` : ""}`, offline: `⚠ offline${s.pending ? ` · ${s.pending} pending` : ""}`, readonly: "read-only", none: ""}[s.state]),
-      h("button", {"data-status": "notifications", onclick: () => run("view.notifications"), title: "Notifications"}, `🔔${unread ? " " + unread : ""}${app.warnings.length ? " ⚠" : ""}`),
-      h("span", {"data-status": "user"}, app.user, app.admin ? h("span", {class: "badge"}, "admin") : ""),
-      h("span", {class: "muted"}, `v${app.version}`))
+      unread || app.warnings.length ? h("span", {"data-status": "notifications", title: "View › Notifications"}, `🔔${unread ? " " + unread : ""}${app.warnings.length ? " ⚠" : ""}`) : "")
   }
   render()
   return render

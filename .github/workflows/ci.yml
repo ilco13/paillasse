@@ -1,0 +1,75 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Set up (venv, pinned packages, web build)
+        run: python scripts/setup_dev.py
+      - name: Language tests and type check
+        working-directory: web
+        run: |
+          npx tsc --noEmit
+          npm test
+      - name: Python tests
+        run: ${{ runner.os == 'Windows' && '.venv\Scripts\python.exe' || '.venv/bin/python' }} -m pytest -q
+      - name: Install Playwright (Chromium)
+        run: |
+          npm install --no-save --prefix e2e playwright@1.63.0
+          npx --prefix e2e playwright install --with-deps chromium
+      - name: GUI scenario
+        env:
+          NODE_PATH: ${{ github.workspace }}/e2e/node_modules
+        run: ${{ runner.os == 'Windows' && '.venv\Scripts\python.exe' || '.venv/bin/python' }} e2e/run.py --out test-results
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-results-${{ matrix.os }}
+          path: test-results
+
+  bundle:
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: pip install uv
+      - run: python scripts/setup_dev.py
+      - run: .venv\Scripts\python.exe scripts/make_bundle.py --out dist
+      - name: Smoke test the bundle (unzip, start, generate nothing, answer)
+        shell: pwsh
+        run: |
+          Expand-Archive dist\paillasse-*-win_amd64.zip -DestinationPath bundle
+          $dir = Get-ChildItem bundle | Select-Object -First 1
+          $p = Start-Process -PassThru -FilePath "$($dir.FullName)\python\python.exe" -ArgumentList "$($dir.FullName)\start-paillasse.py","start","--no-browser","--user","alice"
+          Start-Sleep -Seconds 20
+          [System.Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }
+          $r = Invoke-WebRequest -SkipCertificateCheck https://localhost:8443/ -UseBasicParsing
+          if ($r.StatusCode -ne 200) { exit 1 }
+          Stop-Process -Id $p.Id
+      - uses: actions/upload-artifact@v4
+        with:
+          name: paillasse-bundle
+          path: dist/*.zip

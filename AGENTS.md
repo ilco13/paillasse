@@ -1,0 +1,17 @@
+# Notes for coding agents
+
+- Spec: `docs/spec/mockup.md` (mockup) and the full spec it links to; coverage in `docs/spec/requirements.md`.
+- Layout: `server/paillasse/` (FastAPI backend, aiohttp proxy, analysis, workspaces, mock generator),
+  `web/` (TypeScript, Vite, BokehJS through `web/src/graphs/adapter.ts` only, dockview), `tests/`
+  (pytest), `e2e/` (Playwright scenario), `scripts/` (setup, bundle).
+- No mockup-only code paths: differences live in `server/paillasse/infra/local.py` vs `company.py`,
+  chosen by `config/paillasse.toml` through `infra/factory.py`.
+- Security policy: no `eval` / `new Function` in the browser. Do not use BokehJS CustomJS models or
+  the WebGL backend (its shader compiler uses eval). Vite must keep class names (`esbuild.keepNames`):
+  BokehJS derives CSS classes from them.
+- Every user action is a named command (`web/src/store.ts`, `web/src/ui/commands.ts`); document
+  commands are undoable and synced to the workspace over the WebSocket.
+- Run before pushing: `.venv/bin/python -m pytest`, `cd web && npx tsc --noEmit && npm test`,
+  `python e2e/run.py` (rebuild the web app first: `cd web && npm run build`).
+- Mock data is seeded: true values are in `hdf5/truth.json`; analysis tests compare against them.
+- Dependencies are pinned (`pyproject.toml`, `requirements*.lock`, `web/package-lock.json`).

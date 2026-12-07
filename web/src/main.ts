@@ -6,7 +6,7 @@ import {api, ApiError, jobs, Sync} from "./api.ts"
 import {addMetas, data, ensureArrays, resetData, selection, visibleIds} from "./data.ts"
 import {emptyDoc, store} from "./store.ts"
 import {addFixedPanels, app, emit, initDesktop, restoreLayout, setTheme, syncPanels} from "./ui/app.ts"
-import {buildMenubar, buildStatusbar, buildToolbar, installShortcuts, registerUiCommands} from "./ui/commands.ts"
+import {buildMenubar, buildStatusbar, buildTitleTools, installShortcuts, registerUiCommands} from "./ui/commands.ts"
 import {confirmDialog, h, notifyListeners, reportClientError, toast} from "./ui/dom.ts"
 import {ExtractionView, loadRecipes} from "./ui/extraction.ts"
 import {GraphView} from "./ui/graphview.ts"
@@ -116,7 +116,7 @@ async function boot() {
 
   registerUiCommands((o, n, ro) => openWorkspace(o, n, ro), closeWorkspace, () => sidebar)
   buildMenubar(document.getElementById("menubar")!)
-  const renderTools = buildToolbar(document.getElementById("toolbar")!)
+  const renderTools = buildTitleTools(document.getElementById("titletools")!)
   const renderStatus = buildStatusbar(document.getElementById("statusbar")!)
   ;(globalThis as any).__renderStatus = renderStatus
   installShortcuts()

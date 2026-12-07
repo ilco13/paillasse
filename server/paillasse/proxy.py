@@ -47,6 +47,13 @@ def make_proxy(backend: str, user: str, secret: str, identity_header: str, uploa
             return await ws_handler(req)
         url = backend + req.rel_url.path_qs
         body = await req.read()
+        try:
+            return await forward(req, url, body)
+        except aiohttp.ClientConnectorError:
+            return web.Response(status=503, text="Paillasse is starting or stopped: retry in a moment",
+                                headers={"Content-Security-Policy": CSP, "Retry-After": "2"})
+
+    async def forward(req: web.Request, url: str, body: bytes):
         async with session["s"].request(req.method, url, headers=fwd_headers(req), data=body, allow_redirects=False) as r:
             resp = web.StreamResponse(status=r.status)
             for k, v in r.headers.items():
@@ -55,10 +62,13 @@ def make_proxy(backend: str, user: str, secret: str, identity_header: str, uploa
             resp.headers["Content-Security-Policy"] = CSP
             resp.headers["X-Content-Type-Options"] = "nosniff"
             resp.headers["Referrer-Policy"] = "same-origin"
-            await resp.prepare(req)
-            async for chunk in r.content.iter_chunked(1 << 16):
-                await resp.write(chunk)
-            await resp.write_eof()
+            try:
+                await resp.prepare(req)
+                async for chunk in r.content.iter_chunked(1 << 16):
+                    await resp.write(chunk)
+                await resp.write_eof()
+            except (aiohttp.ClientConnectionResetError, ConnectionResetError, aiohttp.ClientPayloadError):
+                pass  # the browser went away (closed tab, reload) or the backend stopped mid-response
             return resp
 
     async def ws_handler(req: web.Request):

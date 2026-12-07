@@ -195,6 +195,8 @@ def main(argv: list[str] | None = None) -> None:
     r = sub.add_parser("reset", help="restore the mock data and empty the users' folders")
     r.add_argument("--yes", action="store_true")
     r.add_argument("--seed", type=int)
+    for sp in (s, g, r):  # also accepted after the command: `paillasse reset --data-root D`
+        sp.add_argument("--data-root", type=Path, default=argparse.SUPPRESS)
     a = p.parse_args(argv)
     {"generate": cmd_generate, "reset": cmd_reset}.get(a.cmd, cmd_start)(a)
 
