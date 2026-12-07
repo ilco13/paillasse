@@ -1,0 +1,192 @@
+// Server access: REST for catalogue, data and analyses; WebSocket for command sync.
+
+export class ApiError extends Error {
+  status: number
+  constructor(msg: string, status: number) { super(msg); this.status = status }
+}
+
+export const jobs = {running: 0, listeners: new Set<() => void>(), names: new Map<number, string>()}
+let jobSeq = 0
+
+function jobStart(name: string): number {
+  const id = ++jobSeq
+  jobs.running++; jobs.names.set(id, name)
+  jobs.listeners.forEach(f => f())
+  return id
+}
+function jobEnd(id: number) {
+  jobs.running--; jobs.names.delete(id)
+  jobs.listeners.forEach(f => f())
+}
+
+export async function api<T = any>(path: string, body?: unknown, opts: {method?: string; job?: string} = {}): Promise<T> {
+  const id = opts.job ? jobStart(opts.job) : 0
+  try {
+    const r = await fetch("api/" + path, {
+      method: opts.method ?? (body === undefined ? "GET" : "POST"),
+      headers: body === undefined || body instanceof FormData ? {} : {"Content-Type": "application/json"},
+      body: body === undefined ? undefined : body instanceof FormData ? body : JSON.stringify(body),
+    })
+    if (!r.ok) {
+      let msg = `${r.status} ${r.statusText}`
+      try { const j = await r.json(); msg = j.error || j.detail || msg } catch { /* not json */ }
+      throw new ApiError(msg, r.status)
+    }
+    const ct = r.headers.get("content-type") || ""
+    if (ct.includes("json")) return await r.json()
+    return (await r.blob()) as unknown as T
+  } finally {
+    if (id) jobEnd(id)
+  }
+}
+
+/** Arrays: uint32 header length, JSON index [[curve, name, offset, n]], then float64 values. */
+export async function fetchArrays(session: string, ids: string[]): Promise<Map<string, Record<string, Float64Array>>> {
+  const out = new Map<string, Record<string, Float64Array>>()
+  for (let i = 0; i < ids.length; i += 2000) {
+    const id = jobStart("arrays")
+    try {
+      const r = await fetch(`api/ws/${session}/arrays`, {method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({ids: ids.slice(i, i + 2000)})})
+      if (!r.ok) throw new ApiError(`arrays: ${r.status}`, r.status)
+      const buf = await r.arrayBuffer()
+      const hl = new DataView(buf).getUint32(0, true)
+      const index = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 4, hl))) as [string, string, number, number][]
+      const base = 4 + hl
+      const all = new Float64Array(buf, base, (buf.byteLength - base) / 8)
+      for (const [cid, name, off, n] of index) {
+        const rec = out.get(cid) ?? {}
+        rec[name] = all.slice(off, off + n)
+        out.set(cid, rec)
+      }
+    } finally { jobEnd(id) }
+  }
+  return out
+}
+
+// ------------------------------------------------------------------ command sync over WebSocket
+
+export type SyncState = "saved" | "syncing" | "offline" | "readonly" | "none"
+
+export interface SyncDeps {
+  session: () => string | null
+  key: () => string | null // owner/name, for the local pending queue
+  state: () => unknown // doc, undo, redo, layout
+  reopen: () => Promise<void> // server restarted: reopen the workspace with the same session id
+  onState: (s: SyncState, pending: number, msg?: string) => void
+}
+
+interface Pending { seq: number; commands: any[] }
+
+export class Sync {
+  ws: WebSocket | null = null
+  deps: SyncDeps
+  seq = 0
+  acked = 0
+  queue: any[] = []
+  timer: number | null = null
+  retry = 1000
+  readonly = false
+  connected = false
+  stateDirty = false
+
+  constructor(deps: SyncDeps) {
+    this.deps = deps
+    this.connect()
+    setInterval(() => this.send({type: "ping", session: this.deps.session()}), 20000)
+  }
+
+  private storeKey() { const k = this.deps.key(); return k ? `paillasse:pending:${k}` : null }
+
+  /** Restore commands the browser still holds (e.g. the server crashed before writing them back). */
+  restore(serverSeq: number) {
+    this.seq = serverSeq
+    this.acked = serverSeq
+    this.queue = []
+    const k = this.storeKey()
+    if (!k) return
+    const raw = localStorage.getItem(k)
+    if (!raw) return
+    try {
+      const p = JSON.parse(raw) as Pending
+      this.queue = p.commands.filter(c => c.seq > serverSeq)
+      if (this.queue.length) this.seq = Math.max(serverSeq, ...this.queue.map(c => c.seq))
+    } catch { /* ignore */ }
+    if (this.queue.length) this.schedule(10)
+  }
+
+  push(cmd: any) {
+    if (this.readonly) return
+    cmd.seq = ++this.seq
+    this.queue.push(cmd)
+    this.persist()
+    this.schedule()
+  }
+
+  /** Layout or view change: saved with the workspace, never an undo step. */
+  touchState() {
+    if (this.readonly) return
+    this.stateDirty = true
+    this.schedule(800)
+  }
+
+  private persist() {
+    const k = this.storeKey()
+    if (k) localStorage.setItem(k, JSON.stringify({seq: this.seq, commands: this.queue}))
+  }
+
+  schedule(ms = 250) {
+    if (this.timer) return
+    this.timer = window.setTimeout(() => { this.timer = null; this.flush() }, ms)
+  }
+
+  flush() {
+    const session = this.deps.session()
+    if (!session || this.readonly) return
+    if (!this.queue.length && !this.stateDirty) { this.report(); return }
+    if (!this.connected) { this.report(); return }
+    this.stateDirty = false
+    this.send({type: "sync", session, seq: this.seq, commands: this.queue, state: this.deps.state()})
+    this.report()
+  }
+
+  private report(msg?: string) {
+    if (this.readonly) return this.deps.onState("readonly", 0)
+    if (!this.deps.session()) return this.deps.onState("none", 0)
+    if (!this.connected) return this.deps.onState("offline", this.queue.length, msg ?? `retrying in ${Math.round(this.retry / 1000)} s`)
+    this.deps.onState(this.queue.length || this.stateDirty ? "syncing" : "saved", this.queue.length)
+  }
+
+  private send(m: any) {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(m))
+  }
+
+  private connect() {
+    const url = location.href.replace(/^http/, "ws").replace(/[#?].*$/, "").replace(/\/[^/]*$/, "/") + "ws"
+    const ws = new WebSocket(url)
+    this.ws = ws
+    ws.onopen = () => { this.connected = true; this.retry = 1000; this.report(); this.schedule(10) }
+    ws.onclose = () => {
+      this.connected = false
+      this.report()
+      setTimeout(() => this.connect(), this.retry)
+      this.retry = Math.min(this.retry * 2, 10000)
+    }
+    ws.onmessage = async ev => {
+      const m = JSON.parse(ev.data)
+      if (m.type === "ack") {
+        this.acked = m.seq
+        this.queue = this.queue.filter(c => c.seq > m.seq)
+        this.persist()
+        this.report()
+        if (this.queue.length) this.schedule()
+      } else if (m.type === "error" && m.code === "no-session") {
+        this.deps.onState("offline", this.queue.length, "server restarted: reopening the workspace")
+        try { await this.deps.reopen(); this.stateDirty = true; this.schedule(10) } catch (e) { this.report(String(e)) }
+      } else if (m.type === "error" && m.code === "readonly") {
+        this.readonly = true
+        this.report()
+      }
+    }
+  }
+}

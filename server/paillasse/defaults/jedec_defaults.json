@@ -1,0 +1,221 @@
+{
+  "_comment": "JEDEC defaults catalogue (values and clause numbers only, never the standards' text). status=provisional: to be accepted clause by clause at milestone 0b.",
+  "tddb": {
+    "confidence_level": {
+      "value": 0.95,
+      "sided": "two",
+      "clause": "Fixed decisions (spec)",
+      "status": "accepted"
+    },
+    "breakdown_criteria": {
+      "value": [
+        "jump",
+        "noise",
+        "hbd_level",
+        "compliance"
+      ],
+      "clause": "JESD263",
+      "status": "provisional"
+    },
+    "jump_ratio": {
+      "value": 5.0,
+      "clause": "JESD263",
+      "status": "provisional"
+    },
+    "hbd_level_A": {
+      "value": 1e-06,
+      "clause": "JESD263",
+      "status": "provisional"
+    },
+    "noise_window": {
+      "value": 5,
+      "clause": "JESD263",
+      "status": "provisional"
+    },
+    "noise_ratio": {
+      "value": 4.0,
+      "clause": "JESD263",
+      "status": "provisional"
+    },
+    "common_beta_check": {
+      "value": "likelihood-ratio, alpha 0.05",
+      "clause": "JESD263 A.9",
+      "status": "provisional"
+    },
+    "min_stress_conditions": {
+      "value": 3,
+      "clause": "JEP001-2A \u00a79.2.1",
+      "status": "provisional"
+    },
+    "min_devices_per_condition": {
+      "value": 20,
+      "clause": "JEP001-2A \u00a79.2.1",
+      "status": "provisional"
+    },
+    "min_lots": {
+      "value": 3,
+      "clause": "JEP001-2A \u00a79.2.1",
+      "status": "provisional"
+    },
+    "acceleration_models": {
+      "value": [
+        "exponential",
+        "power",
+        "1/V"
+      ],
+      "default": "exponential",
+      "clause": "JEP122H",
+      "status": "provisional"
+    },
+    "area_scaling": {
+      "value": "Poisson",
+      "clause": "JESD263",
+      "status": "provisional"
+    },
+    "max_extrapolation_ratio_V": {
+      "value": 0.5,
+      "comment": "use voltage further than this fraction of the stressed range below the lowest stress voltage is flagged",
+      "clause": "JESD263",
+      "status": "provisional"
+    }
+  },
+  "em": {
+    "confidence_level": {
+      "value": 0.95,
+      "sided": "two",
+      "clause": "Fixed decisions (spec)",
+      "status": "accepted"
+    },
+    "criterion_dR_pct": {
+      "value": 10.0,
+      "clause": "JESD63 / JESD202",
+      "status": "provisional"
+    },
+    "open_ratio": {
+      "value": 10.0,
+      "comment": "R/R0 above which the line is counted as open",
+      "clause": "JESD202",
+      "status": "provisional"
+    },
+    "distribution": {
+      "value": "lognormal, common sigma",
+      "clause": "JESD37A",
+      "status": "provisional"
+    },
+    "censoring": {
+      "value": "survivors right-censored at end of test",
+      "clause": "JESD37A",
+      "status": "provisional"
+    },
+    "min_stress_conditions": {
+      "value": 3,
+      "clause": "JESD61A.01",
+      "status": "provisional"
+    },
+    "min_devices_per_condition": {
+      "value": 15,
+      "clause": "JESD61A.01",
+      "status": "provisional"
+    },
+    "material_ranges": {
+      "value": {
+        "Cu": {
+          "n": [
+            1.0,
+            2.0
+          ],
+          "Ea_eV": [
+            0.7,
+            1.0
+          ]
+        },
+        "Al": {
+          "n": [
+            1.0,
+            2.0
+          ],
+          "Ea_eV": [
+            0.5,
+            0.9
+          ]
+        }
+      },
+      "comment": "guidance for Black's law parameters",
+      "clause": "JEP122H",
+      "status": "provisional"
+    },
+    "max_test_T_C": {
+      "value": 350.0,
+      "clause": "JESD61A.01",
+      "status": "provisional"
+    }
+  },
+  "degradation": {
+    "confidence_level": {
+      "value": 0.95,
+      "sided": "two",
+      "clause": "Fixed decisions (spec)",
+      "status": "accepted"
+    },
+    "min_stress_conditions": {
+      "value": 3,
+      "clause": "JEP001-2A \u00a78.1 / \u00a710.4",
+      "status": "provisional"
+    },
+    "min_devices_per_condition": {
+      "value": 3,
+      "clause": "JEP001-2A \u00a78.1 / \u00a710.4",
+      "status": "provisional"
+    },
+    "min_decades": {
+      "value": 3,
+      "comment": "stress time span, in decades",
+      "clause": "JESD28-A",
+      "status": "provisional"
+    },
+    "max_extrapolation_decades": {
+      "value": 2,
+      "comment": "time-to-criterion extrapolated further than this beyond the longest stress is flagged",
+      "clause": "JESD28-A",
+      "status": "provisional"
+    },
+    "bti_measurement_delay": {
+      "value": "delay correction by default",
+      "clause": "JESD241",
+      "status": "provisional"
+    }
+  },
+  "nvm": {
+    "confidence_level": {
+      "value": 0.95,
+      "sided": "two",
+      "clause": "Fixed decisions (spec)",
+      "status": "accepted"
+    },
+    "endurance_extrapolation": {
+      "value": "not allowed beyond tested cycles",
+      "clause": "JESD22-A117",
+      "status": "provisional"
+    },
+    "min_bake_temperatures": {
+      "value": 3,
+      "clause": "JESD22-A117",
+      "status": "provisional"
+    },
+    "min_cells": {
+      "value": 10,
+      "clause": "JESD47",
+      "status": "provisional"
+    },
+    "retention_target_years": {
+      "value": 10,
+      "clause": "JESD47",
+      "status": "provisional"
+    },
+    "review": {
+      "value": "JESD22-A117 and JESD47 reviewed before this part ships",
+      "clause": "spec: NVM endurance and retention",
+      "status": "provisional"
+    }
+  }
+}

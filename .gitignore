@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.pyc
+paillasse-data/
+web/node_modules/
+web/dist/
+dist/
+build/
+*.egg-info/
+test-results/
+.pytest_cache/

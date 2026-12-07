@@ -1,0 +1,17 @@
+{
+  "_comment": "Degradation analysis profiles are data, not code (spec: Degradation). Each sets the monitored parameter, the stress variable, the acceleration model, the criterion and the standard. 'custom' is a starting point the engineer edits in the window.",
+  "HCI_NMOS": {"label": "HCI NMOS", "standard": "JESD28-A", "device": "NMOS", "meas": "Idsat(t)", "parameter": "Idsat", "relative": true,
+               "stress": "Vd_stress", "accel": "takeda", "criterion": 10.0, "unit": "%", "kinetics": "auto", "use": {"V": 1.0, "T": 25.0}},
+  "HCI_PMOS": {"label": "HCI PMOS", "standard": "JESD60A", "device": "PMOS", "meas": "Idsat(t)", "parameter": "Idsat", "relative": true,
+               "stress": "Vd_stress", "accel": "takeda", "criterion": 10.0, "unit": "%", "kinetics": "auto", "use": {"V": -1.0, "T": 25.0}},
+  "NBTI": {"label": "NBTI (PMOS)", "standard": "JESD241", "device": "PMOS", "meas": "dVt(t)", "parameter": "dVt", "relative": false,
+           "stress": "Vg_stress", "accel": "exponential", "criterion": 50.0, "unit": "mV", "kinetics": "auto", "recovery": "delay_correction",
+           "use": {"V": -1.0, "T": 125.0}},
+  "PBTI": {"label": "PBTI (NMOS)", "standard": "JESD241", "device": "NMOS", "meas": "dVt(t)", "parameter": "dVt", "relative": false,
+           "stress": "Vg_stress", "accel": "exponential", "criterion": 50.0, "unit": "mV", "kinetics": "auto", "recovery": "delay_correction",
+           "use": {"V": 1.0, "T": 125.0}},
+  "BJT": {"label": "BJT (models deferred)", "standard": "—", "device": "NPN", "meas": "", "parameter": "beta", "relative": true,
+          "stress": "Ie_stress", "accel": "power", "criterion": 10.0, "unit": "%", "kinetics": "power", "deferred": true, "use": {"V": 1.0, "T": 25.0}},
+  "custom": {"label": "Custom drift", "standard": "—", "device": "", "meas": "", "parameter": "", "relative": true,
+             "stress": "", "accel": "power", "criterion": 10.0, "unit": "%", "kinetics": "auto", "use": {"V": 1.0, "T": 25.0}}
+}

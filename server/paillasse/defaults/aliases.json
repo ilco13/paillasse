@@ -1,0 +1,7 @@
+{
+  "_comment": "Binding aliases: names from other files or labs that mean the same attribute or array. Edited by admins.",
+  "Vd": ["VD", "vdrain", "VDRAIN", "Vds"],
+  "Vg": ["VG", "VGATE", "vgate", "Vgs"],
+  "Id": ["ID", "IDRAIN", "idrain"],
+  "T": ["TEMP", "temp", "Temperature"]
+}
