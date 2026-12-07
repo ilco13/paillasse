@@ -1,0 +1,163 @@
+"""TDDB analysis (REQ-TDDB-001..010): detection, Weibull fit with common beta, voltage
+acceleration models compared side by side, per-lot offsets, lifetime at use, JEDEC checks."""
+
+from __future__ import annotations
+
+import math
+
+import numpy as np
+from scipy import stats as sps
+
+from . import stats
+from .extract import detect_event
+
+
+def default_criteria(jedec: dict, stress: str, compliance: float | None) -> list[dict]:
+    if stress == "CCS":
+        return [{"kind": "jump_down", "ratio": 2.0, "persistence": 2}]
+    c = [{"kind": "jump_up", "ratio": jedec["jump_ratio"]["value"], "persistence": 2},
+         {"kind": "noise", "window": jedec["noise_window"]["value"], "ratio": jedec["noise_ratio"]["value"]},
+         {"kind": "hbd_level", "level": jedec["hbd_level_A"]["value"]}]
+    if compliance:
+        c.append({"kind": "compliance", "level": compliance})
+    return c
+
+
+def detect_all(curves: list[dict], jedec: dict, options: dict) -> list[dict]:
+    """curves: {id, attrs, x: ndarray, y: ndarray}. Returns one event row per device."""
+    rows = []
+    for c in curves:
+        a = c["attrs"]
+        stress = a.get("stress", "CVS")
+        crit = options.get("criteria") or default_criteria(jedec, stress, a.get("compliance_A"))
+        ev = detect_event(c["x"], c["y"], crit, which=options.get("which", "first"),
+                          direction="down" if stress == "CCS" else "up", timing=options.get("timing", "event"))
+        override = options.get("overrides", {}).get(c["id"])
+        row = {"id": c["id"], "lot": a.get("lot"), "wafer": a.get("wafer"), "device": a.get("device"),
+               "V": float(a.get("V_stress", a.get("J_stress", 0.0))), "T": a.get("T"), "area": a.get("area_cm2"),
+               "t": ev["x"], "failed": bool(ev["event"]), "criterion": ev.get("criterion"),
+               "criteria_fired": ev.get("criteria_fired"), "auto": {"t": ev["x"], "failed": bool(ev["event"])}}
+        if override:
+            row.update(t=override["t"], failed=override["failed"], manual=True)
+        rows.append(row)
+    return rows
+
+
+def analyse(curves: list[dict], jedec: dict, options: dict) -> dict:
+    opts = {"accel": "exponential", "per_lot": True, "use_V": 3.0, "use_T": None, "use_area": 1e-1,
+            "ppm": 100.0, "level": jedec["confidence_level"]["value"]}
+    opts.update({k: v for k, v in options.items() if v is not None})
+    rows = detect_all(curves, jedec, opts)
+    rows_ok = [r for r in rows if r["t"] and r["t"] > 0]
+    if not rows_ok:
+        return {"error": "no devices with a usable time", "rows": rows}
+    lots = sorted({r["lot"] for r in rows_ok}) if opts["per_lot"] else ["all"]
+    gidx = {g: i for i, g in enumerate(lots)}
+    d = stats.LifeData(
+        t=np.array([r["t"] for r in rows_ok]), failed=np.array([r["failed"] for r in rows_ok]),
+        group=np.array([gidx[r["lot"]] if opts["per_lot"] else 0 for r in rows_ok]),
+        v=np.array([r["V"] for r in rows_ok]), groups=lots)
+    voltages = sorted(set(d.v.tolist()))
+    vref = float(np.median(voltages))
+    level = float(opts["level"])
+    multi_v = len(voltages) > 1
+
+    fits = {}
+    for acc in (stats.ACCEL if multi_v else {None: None}):
+        fits[acc or "none"] = stats.fit(d, "weibull", acc, vref)
+    ranked = sorted(fits.items(), key=lambda kv: kv[1].aic)
+    chosen_name = opts["accel"] if (opts["accel"] in fits) else ranked[0][0]
+    ft = fits[chosen_name]
+
+    beta = ft.shape
+    b_lo, b_hi = ft.shape_ci(level)
+    lr_lo, lr_hi = stats.lr_shape_ci(ft, level)
+    n_fail = int(d.failed.sum())
+    warnings = []
+    if abs(math.log(lr_lo / b_lo)) > 0.1 or abs(math.log(lr_hi / b_hi)) > 0.1:
+        warnings.append("Wald and likelihood-ratio intervals on β disagree (few failures): use the LR interval.")
+
+    # Common beta check across voltages (JESD263 A.9): LR test against one beta per voltage
+    beta_check = None
+    if multi_v:
+        nll_sep, betas_v = 0.0, {}
+        for v in voltages:
+            m = d.v == v
+            sub = stats.LifeData(d.t[m], d.failed[m], d.group[m], d.v[m], d.groups)
+            f_v = stats.fit(sub, "weibull", None, vref)
+            nll_sep += f_v.nll
+            betas_v[v] = f_v.shape
+        # separate fits have one acceleration-free location per group per voltage
+        k_sep = len(voltages) * (1 + len(lots))
+        lr = 2 * (ft.nll - nll_sep)
+        df = max(k_sep - ft.k, 1)
+        p = float(sps.chi2.sf(max(lr, 0), df))
+        beta_check = {"betas_per_V": {str(k): v for k, v in betas_v.items()}, "LR": lr, "df": df, "p": p,
+                      "ok": p >= 0.05}
+
+    # per-lot offsets: factor relative to the first lot, with CI
+    ng = len(lots)
+    lot_rows = []
+    use_v, area_ratio = float(opts["use_V"]), None
+    areas = [r["area"] for r in rows_ok if r["area"]]
+    a_test = float(np.median(areas)) if areas else 1.0
+    area_ratio = a_test / float(opts["use_area"]) if opts.get("use_area") else 1.0
+    p_target = float(opts["ppm"]) * 1e-6
+    for gi, g in enumerate(lots):
+        th = ft.theta
+        rel = th[1 + gi] - th[1]
+        grad = np.zeros(th.size)
+        grad[1 + gi] += 1
+        grad[1] -= 1
+        lo, hi, _ = ft.ci_log(rel, grad, level)
+        lq, gq = ft.log_quantile(p_target, gi, use_v, area_ratio)
+        qlo, qhi, _ = ft.ci_log(lq, gq, level)
+        eta_ref, geta = ft.log_quantile(1 - math.exp(-1), gi, vref)
+        elo, ehi, _ = ft.ci_log(eta_ref, geta, level)
+        m = d.group == gi
+        lot_rows.append({"lot": g, "factor": math.exp(rel), "factor_ci": [math.exp(lo), math.exp(hi)],
+                         "eta_at_Vref_s": math.exp(eta_ref), "eta_ci": [math.exp(elo), math.exp(ehi)],
+                         "t_use_s": math.exp(lq), "t_use_ci": [math.exp(qlo), math.exp(qhi)],
+                         "n": int(m.sum()), "n_fail": int(d.failed[m].sum())})
+    worst = min(lot_rows, key=lambda r: r["t_use_ci"][0])["lot"] if lot_rows else None
+
+    acc_param = None
+    if ft.accel:
+        z = sps.norm.ppf(0.5 + level / 2)
+        se = math.sqrt(max(ft.cov[-1, -1], 0))
+        acc_param = {"name": stats.ACCEL_LABEL[ft.accel], "value": float(ft.theta[-1]),
+                     "ci": [float(ft.theta[-1] - z * se), float(ft.theta[-1] + z * se)]}
+
+    # Weibull plot: per (lot, V) group, failures with plotting positions + fitted lines
+    plot = []
+    for gi, g in enumerate(lots):
+        for v in voltages:
+            m = (d.group == gi) & (d.v == v)
+            if not m.any():
+                continue
+            xs, fs = stats.plotting_positions(d.t[m], d.failed[m])
+            ids = [rows_ok[i]["id"] for i in np.nonzero(m)[0]]
+            order = np.argsort(d.t[m], kind="stable")
+            fail_ids = [ids[i] for i in order if d.failed[m][i]]
+            eta, _ = ft.log_quantile(1 - math.exp(-1), gi, v)
+            tt = np.logspace(math.log10(max(d.t.min() / 3, 1e-3)), math.log10(d.t.max() * 3), 40)
+            plot.append({"lot": g, "V": v, "t": xs.tolist(), "F": fs.tolist(), "ids": fail_ids,
+                         "W": stats.weibit(fs).tolist() if fs.size else [], "n": int(m.sum()),
+                         "n_censored": int((~d.failed[m]).sum()),
+                         "fit_t": tt.tolist(), "fit_W": (beta * (np.log(tt) - eta)).tolist()})
+
+    models = [{"accel": k, "aic": f.aic, "beta": f.shape, "param": float(f.theta[-1]) if f.accel else None,
+               "param_name": stats.ACCEL_LABEL.get(k), "delta_aic": f.aic - ranked[0][1].aic} for k, f in ranked]
+
+    result = {
+        "rows": rows, "lots": lot_rows, "worst_lot": worst if ng > 1 else None,
+        "beta": beta, "beta_ci": [b_lo, b_hi], "beta_ci_lr": [lr_lo, lr_hi], "beta_check": beta_check,
+        "accel": ft.accel, "accel_param": acc_param, "models": models,
+        "best_model": ranked[0][0], "runner_up": ranked[1][0] if len(ranked) > 1 else None,
+        "V_ref": vref, "voltages": voltages, "level": level, "n": int(d.t.size), "n_fail": n_fail,
+        "use": {"V": use_v, "area_cm2": opts.get("use_area"), "ppm": opts["ppm"], "area_test_cm2": a_test},
+        "plot": plot, "warnings": warnings,
+    }
+    from .jedec import tddb_checks
+    result["checks"] = tddb_checks(result, jedec, opts)
+    return result

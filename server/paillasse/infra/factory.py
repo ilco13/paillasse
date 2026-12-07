@@ -1,0 +1,44 @@
+"""Build the implementations named in the config file. This is the only place that knows them."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from ..config import Config
+from . import company, local
+
+REGISTRY = {
+    "identity": {"local-proxy": local.LocalProxyIdentity, "portal-header": company.PortalHeaderIdentity},
+    "data_provider": {"mock": local.MockDataProvider, "company-api": company.CompanyDataApi},
+    "file_storage": {"local": local.LocalFileStorage, "nfs": company.NfsFileStorage},
+    "results_store": {"sqlite": lambda cfg: local.SqliteResultsStore(cfg.shared_dir / "results.sqlite"),
+                      "mariadb": company.MariaDbResultsStore},
+    "wafer_geometry": {"file": local.FileWaferGeometry, "api": company.ApiWaferGeometry},
+    "workspace_cache": {"local": local.LocalWorkspaceCache, "server-disk": local.LocalWorkspaceCache},
+}
+
+
+@dataclass
+class Infra:
+    cfg: Config
+    identity: object
+    data: object
+    files: object
+    results: object
+    geometry: object
+    cache: object
+
+
+def build(cfg: Config, proxy_secret: str | None) -> Infra:
+    impl = cfg.implementations
+
+    def make(kind, *extra):
+        name = impl.get(kind)
+        try:
+            cls = REGISTRY[kind][name]
+        except KeyError:
+            raise ValueError(f"config: unknown implementation '{name}' for '{kind}' (choices: {', '.join(REGISTRY[kind])})")
+        return cls(cfg, *extra)
+
+    return Infra(cfg, make("identity", proxy_secret), make("data_provider"), make("file_storage"),
+                 make("results_store"), make("wafer_geometry"), make("workspace_cache"))

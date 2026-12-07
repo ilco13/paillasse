@@ -1,0 +1,217 @@
+// Application context: dockview desktop, theme, active window, cursor, workspace, panels.
+
+import {createDockview, themeDark, themeLight, type DockviewApi, type IContentRenderer} from "dockview"
+import {store, type Win} from "../store.ts"
+import type {Sync, SyncState} from "../api.ts"
+import {h} from "./dom.ts"
+
+export interface WinView {
+  element: HTMLElement
+  update(): void
+  png?(): Promise<{title: string; blob: Blob}[]>
+  dispose(): void
+  focusTarget?(): HTMLElement | null
+}
+
+export const app = {
+  dv: null as DockviewApi | null,
+  dark: false,
+  user: "",
+  admin: false,
+  version: "",
+  activeWin: "" as string,
+  cursor: {x: null as number | null, y: null as number | null, y2: null as number | null},
+  ws: null as null | {owner: string; name: string; session: string; readonly: boolean; private: boolean},
+  sync: null as Sync | null,
+  syncState: {state: "none" as SyncState, pending: 0, msg: ""},
+  views: new Map<string, WinView>(),
+  factories: {} as Record<string, (win: Win) => WinView>,
+  fixed: {} as Record<string, () => {element: HTMLElement; update(): void}>,
+  fixedViews: new Map<string, {element: HTMLElement; update(): void}>(),
+  layout: null as null | {screen: {w: number; h: number; dpr: number}; json: any},
+  restoringLayout: false,
+  listeners: new Set<(why: string) => void>(),
+  warnings: [] as string[],
+}
+
+export function emit(why: string) { app.listeners.forEach(f => f(why)) }
+
+export function setTheme(dark: boolean) {
+  app.dark = dark
+  document.documentElement.classList.toggle("dark", dark)
+  app.dv?.updateOptions({theme: dark ? themeDark : themeLight})
+  localStorage.setItem("paillasse:theme", dark ? "dark" : "light")
+  for (const v of app.views.values()) v.update()
+  emit("theme")
+}
+
+export function initDesktop(el: HTMLElement) {
+  const dv = createDockview(el, {
+    theme: app.dark ? themeDark : themeLight,
+    createComponent: opts => {
+      const fixed = app.fixed[opts.name]
+      if (fixed) {
+        const v = fixed()
+        app.fixedViews.set(opts.name, v)
+        return {element: v.element, init() { v.update() }} as IContentRenderer
+      }
+      const win = store.doc.windows[opts.id]
+      const make = win && app.factories[win.kind]
+      if (!win || !make) return {element: h("div", {class: "pane"}, "window not found"), init() {}} as IContentRenderer
+      const view = make(win)
+      app.views.set(opts.id, view)
+      return {element: view.element, init() { requestAnimationFrame(() => view.update()) }, dispose() { view.dispose(); app.views.delete(opts.id) }} as IContentRenderer
+    },
+    floatingGroupBounds: "boundedWithinViewport",
+  })
+  app.dv = dv
+  dv.onDidActivePanelChange(e => {
+    const id = (e as any)?.panel?.id ?? (e as any)?.id
+    if (id && store.doc.windows[id]) { app.activeWin = id; emit("active") }
+  })
+  dv.onDidRemovePanel(p => {
+    // closing a window from its tab is a command (undoable); undo reopens it
+    if (store.doc.windows[p.id] && !syncing) store.dispatch("window.close", {id: p.id})
+  })
+  dv.onDidLayoutChange(() => {
+    if (app.restoringLayout || syncing) return
+    saveLayout()
+  })
+  return dv
+}
+
+let syncing = false
+
+/** Make dockview panels follow the document windows (after undo/redo or reopening). */
+export function syncPanels() {
+  const dv = app.dv
+  if (!dv) return
+  syncing = true
+  try {
+    for (const p of [...dv.panels]) {
+      if (app.fixed[p.id]) continue
+      if (!store.doc.windows[p.id]) dv.removePanel(p)
+    }
+    for (const id of store.doc.order) {
+      const w = store.doc.windows[id]
+      if (!w) continue
+      const p = dv.getPanel(id)
+      if (!p) addWinPanel(w)
+      else if (p.title !== w.title) p.api.setTitle(w.title)
+    }
+  } finally { syncing = false }
+  for (const v of app.views.values()) v.update()
+}
+
+function addWinPanel(w: Win) {
+  const dv = app.dv!
+  const graphs = dv.panels.filter(p => !app.fixed[p.id])
+  const ref = graphs.find(p => p.id === app.activeWin) ?? graphs[graphs.length - 1]
+  const position = ref ? {referencePanel: ref.id, direction: graphs.length % 2 ? "right" : "below"} as any
+    : dv.getPanel("sidebar") ? {referencePanel: "sidebar", direction: "right"} as any : undefined
+  dv.addPanel({id: w.id, component: w.kind, title: w.title, position})
+  app.activeWin = w.id
+}
+
+export function addFixedPanels(sidebar: boolean, inspector: boolean) {
+  const dv = app.dv!
+  if (sidebar && !dv.getPanel("sidebar")) {
+    const p = dv.addPanel({id: "sidebar", component: "sidebar", title: "Data · Settings", position: {direction: "left"} as any, initialWidth: 330} as any)
+    p.group.api.setSize({width: 330})
+  }
+  if (inspector && !dv.getPanel("inspector")) {
+    const p = dv.addPanel({id: "inspector", component: "inspector", title: "Inspector", position: {direction: "right"} as any, initialWidth: 270} as any)
+    p.group.api.setSize({width: 270})
+  }
+}
+
+export function toggleFixed(id: "sidebar" | "inspector") {
+  const dv = app.dv!
+  const p = dv.getPanel(id)
+  if (p) dv.removePanel(p)
+  else addFixedPanels(id === "sidebar", id === "inspector")
+  localStorage.setItem(`paillasse:hide:${id}`, p ? "1" : "")
+}
+
+// ------------------------------------------------------------------ layout (saved, never undone)
+
+export function saveLayout() {
+  if (!app.dv || !app.ws || app.ws.readonly) return
+  app.layout = {screen: {w: innerWidth, h: innerHeight, dpr: devicePixelRatio}, json: app.dv.toJSON()}
+  app.sync?.touchState()
+}
+
+/** Restore a saved layout on any screen size: the grid scales to the new desktop, floating
+ * windows are clamped into view, windows that no longer fit are tabbed together. The original
+ * layout is kept (not overwritten) until the user changes the layout. */
+export function restoreLayout(saved: {screen: {w: number; h: number; dpr: number}; json: any} | null) {
+  const dv = app.dv!
+  app.restoringLayout = true
+  try {
+    if (!saved?.json) return false
+    const ids = new Set(Object.keys(store.doc.windows))
+    const panels = saved.json.panels ?? {}
+    for (const k of Object.keys(panels)) if (!ids.has(k) && !app.fixed[k]) return false
+    dv.fromJSON(saved.json)
+    fitToScreen(false)
+    app.layout = saved
+    return true
+  } catch (e) {
+    console.warn("layout restore failed", e)
+    return false
+  } finally {
+    setTimeout(() => { app.restoringLayout = false }, 300)
+  }
+}
+
+export function fitToScreen(save = true) {
+  const dv = app.dv!
+  const el = document.getElementById("desktop")!
+  const W = el.clientWidth, H = el.clientHeight
+  dv.layout(W, H, true)
+  const minW = 260, minH = 180
+  for (const g of dv.groups) {
+    const loc = g.api.location
+    if (loc.type !== "floating") continue
+    const box = (g as any).element?.parentElement?.parentElement as HTMLElement | undefined
+    const ov = (dv as any).component?.floatingGroups?.find((f: any) => f.group === g)?.overlay
+    if (ov?.setBounds) {
+      const r = ov.toJSON?.() ?? {left: 0, top: 0, width: minW, height: minH}
+      const width = Math.max(minW, Math.min(r.width, W - 20)), height = Math.max(minH, Math.min(r.height, H - 20))
+      const left = Math.max(0, Math.min(r.left ?? 0, W - width)), top = Math.max(0, Math.min(r.top ?? 0, H - height))
+      ov.setBounds({left, top, width, height})
+    } else if (box) { box.style.left = "10px"; box.style.top = "10px" }
+  }
+  // windows smaller than a usable minimum: tab them with a neighbour instead of shrinking
+  const small = dv.groups.filter(g => g.api.location.type === "grid" && (g.width < minW * 0.6 || g.height < minH * 0.6))
+  for (const g of small) {
+    const target = dv.groups.find(o => o !== g && o.api.location.type === "grid" && o.width >= minW && o.height >= minH && !o.panels.some(p => app.fixed[p.id]))
+    if (target && !g.panels.some(p => app.fixed[p.id])) for (const p of [...g.panels]) p.api.moveTo({group: target as any, position: "center"})
+  }
+  if (save) saveLayout()
+}
+
+export function tile() {
+  const dv = app.dv!
+  const wins = store.doc.order.map(id => dv.getPanel(id)).filter(Boolean) as any[]
+  if (!wins.length) return
+  syncing = true
+  try {
+    for (const p of wins) dv.removePanel(p)
+    const cols = Math.ceil(Math.sqrt(wins.length))
+    let first: string | null = null
+    const colHeads: string[] = []
+    wins.forEach((p, i) => {
+      const w = store.doc.windows[p.id]
+      const c = i % cols
+      let position: any
+      if (i === 0) position = dv.getPanel("sidebar") ? {referencePanel: "sidebar", direction: "right"} : undefined
+      else if (i < cols) position = {referencePanel: colHeads[c - 1], direction: "right"}
+      else position = {referencePanel: colHeads[c], direction: "below"}
+      dv.addPanel({id: w.id, component: w.kind, title: w.title, position})
+      if (i < cols) colHeads.push(w.id)
+      first ??= w.id
+    })
+  } finally { syncing = false }
+  saveLayout()
+}

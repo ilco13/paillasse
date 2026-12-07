@@ -1,0 +1,127 @@
+{
+  "_comment": "How HDF5 groups are read as curve sets. A device group is any group with a 'meas' attribute (name set by device_attr). Secondary sweep split methods, tried in this order: dataset, attributes, restart.",
+  "device_attr": "meas",
+  "root_attrs": [
+    "technology",
+    "maskset",
+    "lot",
+    "test_plan",
+    "release"
+  ],
+  "wafer_attrs": {
+    "wafer": "wafer",
+    "comment": "comment"
+  },
+  "measurement_types": {
+    "Id(Vg)": {
+      "x": "Vg",
+      "y": [
+        "Id",
+        "Ig"
+      ],
+      "secondary": {
+        "method": "dataset",
+        "name": "Vd"
+      }
+    },
+    "Id(Vd)": {
+      "x": "Vd",
+      "y": [
+        "Id"
+      ],
+      "secondary": {
+        "method": "dataset",
+        "name": "Vg"
+      }
+    },
+    "C(V)": {
+      "x": "V",
+      "y": [
+        "C",
+        "G"
+      ],
+      "secondary": {
+        "method": "attributes",
+        "name": "f",
+        "unit": "Hz",
+        "values_attr": "f_steps",
+        "points_attr": "points_per_step"
+      }
+    },
+    "I(V)": {
+      "x": "V",
+      "y": [
+        "I"
+      ]
+    },
+    "R": {
+      "x": "I",
+      "y": [
+        "V"
+      ]
+    },
+    "I(t)": {
+      "x": "t",
+      "y": [
+        "I"
+      ]
+    },
+    "V(t)": {
+      "x": "t",
+      "y": [
+        "V"
+      ]
+    },
+    "I(V) ramp": {
+      "x": "V",
+      "y": [
+        "I"
+      ]
+    },
+    "R(t)": {
+      "x": "t",
+      "y": [
+        "R"
+      ]
+    },
+    "Idsat(t)": {
+      "x": "t",
+      "y": [
+        "Idsat"
+      ]
+    },
+    "dVt(t)": {
+      "x": "t",
+      "y": [
+        "dVt"
+      ],
+      "secondary": {
+        "method": "dataset",
+        "name": "phase"
+      }
+    },
+    "Vt(cycles)": {
+      "x": "cycles",
+      "y": [
+        "Vt_prog",
+        "Vt_erase"
+      ]
+    },
+    "Vt(bake)": {
+      "x": "t_bake",
+      "y": [
+        "Vt"
+      ]
+    }
+  },
+  "files": {
+    "_comment": "Files without root attributes: glob pattern relative to hdf5/ -> attributes",
+    "own/*.h5": {
+      "technology": "Own files",
+      "maskset": "Unassigned"
+    }
+  },
+  "meas_aliases": {
+    "IDVG_LABX": "Id(Vg)"
+  }
+}

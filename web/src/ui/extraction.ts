@@ -1,0 +1,265 @@
+// Extraction window (REQ-EXT-030..034): a table with one row per curve (failed rows red with the
+// reason), the curve with the extraction point and construction lines, and a box plot and/or
+// cumulative distribution of the values. All linked, in every direction.
+
+import {Plot, type Scene, type Glyph} from "../graphs/adapter.ts"
+import {buildBox, buildCdf, sceneKey} from "../graphs/build.ts"
+import {attr, bump, curveArrays, curveLabel, data, ensureArrays, filterIds, fmt, selection, setSelection, visibleIds} from "../data.ts"
+import {store, newId, type ExtractionWin, type GraphWin} from "../store.ts"
+import {api} from "../api.ts"
+import {app, emit, type WinView} from "./app.ts"
+import {h, toast} from "./dom.ts"
+import {field} from "./fields.ts"
+import {selectionMenu} from "./selection.ts"
+
+export let RECIPES: Record<string, any> = {}
+export async function loadRecipes() { RECIPES = await api("recipes") }
+
+interface Row { id: string; value: number | null; reason: string | null; kind: string; method: any; construction: any[]; excluded?: boolean }
+
+/** Curves a recipe runs on: matching measurement, and the sub-curve it names (lin = lowest
+ * secondary value per device, sat = highest). */
+export function recipeCurves(w: ExtractionWin): string[] {
+  const r = RECIPES[w.recipe]
+  if (!r) return []
+  let ids = filterIds(visibleIds().filter(id => !store.doc.hidden[id]), w.selection)
+  ids = ids.filter(id => attr(id, "meas") === r.needs.meas)
+  const sec = r.needs.secondary
+  if (!sec) return ids
+  const byDev = new Map<string, {id: string; v: number}[]>()
+  for (const id of ids) {
+    const a = data.metas.get(id)!.attrs
+    const k = [a.lot, a.wafer, a.die, a.device, a.release].join("|")
+    const v = Number(a[a.secondary ?? ""] ?? 0)
+    byDev.set(k, [...(byDev.get(k) ?? []), {id, v}])
+  }
+  const out: string[] = []
+  for (const l of byDev.values()) {
+    l.sort((a, b) => a.v - b.v)
+    out.push((sec === "lin" ? l[0] : l[l.length - 1]).id)
+  }
+  return out
+}
+
+export class ExtractionView implements WinView {
+  id: string
+  element: HTMLElement
+  bar: HTMLElement
+  tableBox: HTMLElement
+  curvePlot: Plot
+  boxPlot: Plot
+  cdfPlot: Plot
+  boxCell: HTMLElement
+  cdfCell: HTMLElement
+  rows: Row[] = []
+  sig = ""
+  status = ""
+  pending = false
+  ids: string[] = []
+
+  constructor(win: ExtractionWin) {
+    this.id = win.id
+    this.bar = h("div", {class: "graph-head"})
+    this.tableBox = h("div", {style: {gridRow: "1 / 3"}})
+    const curveCell = h("div", {}, h("div", {class: "plot"}))
+    this.boxCell = h("div", {}, h("div", {class: "plot"}))
+    this.cdfCell = h("div", {}, h("div", {class: "plot"}))
+    const right = h("div", {style: {display: "grid", gridTemplateColumns: "1fr 1fr", padding: "0", border: "none"}}, this.boxCell, this.cdfCell)
+    const split = h("div", {class: "split"}, this.tableBox, curveCell, right)
+    this.element = h("div", {class: "pane graph", "data-window": win.id}, this.bar, h("div", {style: {flex: "1", minHeight: "0"}}, split))
+    const onMove = (x: number | null, y: number | null, y2: number | null) => { app.cursor = {x, y, y2}; emit("cursor") }
+    this.curvePlot = new Plot(curveCell.firstChild as HTMLElement, {onSelect: (_g, idx) => this.pickCurvePoint(idx), onMove}, {dark: app.dark})
+    const onSel = (kind: "box" | "cdf") => (glyph: string, idx: number[], op: any) => this.pickDist(kind, glyph, idx, op)
+    this.boxPlot = new Plot(this.boxCell.firstChild as HTMLElement, {onSelect: onSel("box"), onMove}, {dark: app.dark})
+    this.cdfPlot = new Plot(this.cdfCell.firstChild as HTMLElement, {onSelect: onSel("cdf"), onMove}, {dark: app.dark})
+    this.element.addEventListener("pointerdown", () => { if (app.activeWin !== this.id) { app.activeWin = this.id; emit("active") } }, true)
+    this.element.addEventListener("contextmenu", e => { e.preventDefault(); selectionMenu(e.clientX, e.clientY, this.ids) })
+  }
+
+  get win() { return store.doc.windows[this.id] as ExtractionWin | undefined }
+
+  update() {
+    if (this.pending) return
+    this.pending = true
+    requestAnimationFrame(() => { this.pending = false; this.render() })
+  }
+
+  private async compute(w: ExtractionWin) {
+    const ids = recipeCurves(w)
+    this.ids = ids
+    const doc = store.doc
+    const active = ids.filter(id => !doc.excluded[id])
+    const ex: Record<string, number[]> = {}
+    for (const id of active) if (doc.excludedPoints[id]) ex[id] = doc.excludedPoints[id]
+    const sig = JSON.stringify([w.recipe, w.params, active, ex, ids.length])
+    if (sig === this.sig) return
+    this.sig = sig
+    this.status = "computing…"
+    this.renderBar(w)
+    try {
+      const r = await api(`ws/${data.session}/extract`, {recipe: w.recipe, ids: active, excluded_points: ex, params: w.params}, {job: `extract ${w.recipe}`})
+      if (this.sig !== sig) return
+      const byId = new Map<string, Row>(r.rows.map((x: Row) => [x.id, x]))
+      this.rows = ids.map(id => byId.get(id) ?? {id, value: null, reason: "excluded", kind: "excluded", method: {}, construction: [], excluded: true})
+      for (const id of ids) {
+        const rec = data.extracted.get(id) ?? {}
+        const row = byId.get(id)
+        if (row && row.value !== null) rec[w.recipe] = row.value
+        else delete rec[w.recipe]
+        data.extracted.set(id, rec)
+      }
+      data.extractedUnits[w.recipe] = r.unit
+      const failed = this.rows.filter(x => x.value === null && !x.excluded).length
+      this.status = `${r.stats.N ?? 0} values${failed ? `, ${failed} failed` : ""}`
+      bump("extracted")
+    } catch (e) {
+      this.status = `error: ${(e as Error).message}`
+      toast(`Extraction failed: ${(e as Error).message}`, "error")
+    }
+  }
+
+  private async render() {
+    const w = this.win
+    if (!w) return
+    if (!Object.keys(RECIPES).length) await loadRecipes()
+    await ensureArrays(recipeCurves(w))
+    await this.compute(w)
+    this.renderBar(w)
+    this.renderTable(w)
+    await this.renderCurve(w)
+    await this.renderDist(w)
+  }
+
+  private renderBar(w: ExtractionWin) {
+    this.bar.innerHTML = ""
+    const sel = h("select", {"aria-label": "recipe", onchange: (e: Event) => store.dispatch("window.set", {id: w.id, patch: {recipe: (e.target as HTMLSelectElement).value, title: `Extraction ${(e.target as HTMLSelectElement).value}`}})},
+      ...Object.entries(RECIPES).map(([k, r]) => h("option", {value: k, selected: k === w.recipe}, `${k} — ${r.label}`))) as HTMLSelectElement
+    const box = h("input", {type: "checkbox", checked: w.show.box, onchange: (e: Event) => store.dispatch("window.set", {id: w.id, patch: {show: {...w.show, box: (e.target as HTMLInputElement).checked}}})})
+    const cdf = h("input", {type: "checkbox", checked: w.show.cdf, onchange: (e: Event) => store.dispatch("window.set", {id: w.id, patch: {show: {...w.show, cdf: (e.target as HTMLInputElement).checked}}})})
+    this.bar.append(h("b", {}, "Recipe"), sel, h("label", {}, box, " box plot"), h("label", {}, cdf, " distribution"),
+      h("span", {class: "muted"}, this.status), h("span", {class: "muted"}, `· group by: ${w.groupBy || "—"} (Settings)`))
+    this.boxCell.style.display = w.show.box ? "" : "none"
+    this.cdfCell.style.display = w.show.cdf ? "" : "none"
+    ;(this.boxCell.parentElement as HTMLElement).style.gridTemplateColumns = w.show.box && w.show.cdf ? "1fr 1fr" : "1fr"
+  }
+
+  private renderTable(w: ExtractionWin) {
+    const unit = RECIPES[w.recipe]?.unit ?? ""
+    const t = h("table", {class: "grid", role: "grid"})
+    t.append(h("tr", {}, ...["lot", "wafer", "die", "device", "release", `${w.recipe} (${unit})`, "how", "reason"].map(c => h("th", {}, c))))
+    const sel = selection.curves
+    for (const r of this.rows) {
+      const a = data.metas.get(r.id)?.attrs ?? {}
+      const tr = h("tr", {class: `${sel.has(r.id) ? "sel" : ""} ${r.excluded ? "excl" : r.value === null ? "failed" : ""}`, "data-id": r.id, tabindex: -1,
+        onclick: (e: MouseEvent) => setSelection([r.id], null, this.id, e.shiftKey ? "add" : e.ctrlKey || e.metaKey ? "toggle" : "replace")},
+        h("td", {}, a.lot), h("td", {}, a.wafer), h("td", {}, a.die), h("td", {}, a.device), h("td", {}, a.release),
+        h("td", {class: "num"}, r.value === null ? "—" : fmt(r.value, 5)), h("td", {}, r.kind), h("td", {}, r.reason ?? ""))
+      t.append(tr)
+    }
+    const scroll = this.tableBox.scrollTop
+    this.tableBox.innerHTML = ""
+    this.tableBox.append(t)
+    this.tableBox.scrollTop = scroll
+    if (selection.source !== this.id && sel.size === 1) {
+      const row = t.querySelector<HTMLElement>(`tr[data-id="${[...sel][0]}"]`)
+      row?.scrollIntoView({block: "nearest"})
+    }
+  }
+
+  private async renderCurve(w: ExtractionWin) {
+    const id = [...selection.curves].find(i => this.rows.some(r => r.id === i)) ?? this.rows.find(r => r.value !== null)?.id
+    const row = this.rows.find(r => r.id === id)
+    const glyphs: Glyph[] = []
+    const op = RECIPES[w.recipe]?.op
+    const ylog = op !== "vt_max_gm"
+    if (id && data.arrays.has(id)) {
+      const m = data.metas.get(id)!
+      const ca = curveArrays(id, store.doc, true)!
+      const x = Array.from(ca.arrays[m.x]), y = Array.from(ca.arrays[m.y]).map(Math.abs)
+      const ex = new Set(store.doc.excludedPoints[id] ?? [])
+      const keep = x.map((_, i) => i).filter(i => !ex.has(i) && (!ylog || y[i] > 0))
+      glyphs.push({id: "c", type: "line", data: {x: keep.map(i => x[i]), y: keep.map(i => y[i])}, props: {line_color: "#0072B2", line_width: 1.6}})
+      glyphs.push({id: "p", type: "scatter", data: {x: x.map((v, i) => v), y: y.map(v => ylog && v <= 0 ? NaN : v), color: x.map((_, i) => ex.has(i) ? "#bbb" : "#0072B2")},
+        props: {size: 5, fill_color: "@color", line_color: "@color"}, selectable: true, hover: [["x", "@x"], ["y", "@y{0.000g}"]]})
+      const cx: number[] = [], cy: number[] = [], cl: string[] = []
+      const lines: {xs: number[][]; ys: number[][]} = {xs: [], ys: []}
+      for (const c of row?.construction ?? []) {
+        if (c.type === "point") { cx.push(c.x); cy.push(c.y); cl.push(c.label ?? "") }
+        if (c.type === "tangent" || c.type === "segment") { lines.xs.push(c.x); lines.ys.push(c.y) }
+        if (c.type === "hline") { lines.xs.push([Math.min(...x), Math.max(...x)]); lines.ys.push([c.y, c.y]) }
+      }
+      if (row?.value !== null && row?.value !== undefined && (op === "vt_max_gm" || op === "vt_cc" || op === "breakdown")) {
+        lines.xs.push([row.value, row.value]); lines.ys.push(ylog ? [Math.max(Math.min(...y.filter(v => v > 0)), 1e-15), Math.max(...y)] : [0, Math.max(...y)])
+      }
+      glyphs.push({id: "cons", type: "multi_line", data: lines, props: {line_color: "#D55E00", line_dash: [5, 3], line_width: 1.5}})
+      glyphs.push({id: "cp", type: "scatter", data: {x: cx, y: cy, label: cl}, props: {size: 10, marker: "diamond", fill_color: "#D55E00", line_color: "#D55E00"}, hover: [["", "@label"]]})
+    }
+    const m = id ? data.metas.get(id) : undefined
+    const scene: Scene = {key: "", glyphs, x: {label: m ? `${m.x} (${m.units[m.x] ?? ""})` : "x"}, y: {label: m ? `|${m.y}| (${m.units[m.y] ?? ""})` : "y", log: ylog},
+      title: id ? curveLabel(id) : ""}
+    scene.key = sceneKey(scene, app.dark, "excurve" + w.recipe)
+    await this.curvePlot.render(scene, {dark: app.dark})
+  }
+
+  private distWin(w: ExtractionWin, type: "box" | "cdf"): GraphWin {
+    const ids = this.rows.map(r => r.id)
+    const g: GraphWin = {id: w.id + type, kind: "graph", type, title: "", layers: [], x: "", y: w.recipe, y2: "", filter: "", secondary: "",
+      groupBy: w.groupBy, colourBy: "", lineBy: "", markerBy: "", panelsBy: "", xlog: false, ylog: false, y2log: false,
+      excludedStyle: "grey", prob: "normal", stat: "median", legend: "bottom_right", marks: []}
+    ;(g as any).__ids = ids
+    return g
+  }
+
+  boxPick = new Map<string, {curve: string; point: number}[]>()
+  cdfPick = new Map<string, {curve: string; point: number}[]>()
+
+  private async renderDist(w: ExtractionWin) {
+    if (w.show.box) {
+      const b = buildBox(this.distWin(w, "box"), app.dark)
+      this.boxPick = b.pick
+      await this.boxPlot.render(b.scenes[0].scene, {dark: app.dark})
+    }
+    if (w.show.cdf) {
+      const b = buildCdf(this.distWin(w, "cdf"), app.dark)
+      this.cdfPick = b.pick
+      await this.cdfPlot.render(b.scenes[0].scene, {dark: app.dark})
+    }
+  }
+
+  private pickDist(kind: "box" | "cdf", glyph: string, idx: number[], op: any) {
+    const pk = (kind === "box" ? this.boxPick : this.cdfPick).get(`0|${glyph}`)
+    if (!pk) return
+    const ids = new Set<string>()
+    for (const i of idx) for (const c of (pk[i]?.curve ?? "").split(",")) if (c) ids.add(c)
+    setSelection(ids, null, this.id + kind, op)
+  }
+
+  private pickCurvePoint(idx: number[]) {
+    const id = [...selection.curves][0] ?? this.rows.find(r => r.value !== null)?.id
+    if (!id || !idx.length || selection.mode !== "point") return
+    setSelection([id], new Map([[id, new Set(idx)]]), this.id + "curve")
+  }
+
+  async png() {
+    const out: {title: string; blob: Blob}[] = []
+    const w = this.win
+    for (const [p, t] of [[this.boxPlot, "box plot"], [this.cdfPlot, "distribution"], [this.curvePlot, "curve"]] as [Plot, string][]) {
+      const b = await p.png()
+      if (b) out.push({title: `${w?.recipe} — ${t}`, blob: b})
+    }
+    return out
+  }
+
+  tableRows() {
+    const w = this.win!
+    return {title: `Extraction ${w.recipe} (${RECIPES[w.recipe]?.unit ?? ""})`, columns: ["lot", "wafer", "die", "device", "release", "value", "how", "reason"],
+      rows: this.rows.map(r => { const a = data.metas.get(r.id)?.attrs ?? {}; return [a.lot, a.wafer, a.die, a.device, a.release, r.value, r.kind, r.reason ?? ""] })}
+  }
+
+  dispose() { this.curvePlot.dispose(); this.boxPlot.dispose(); this.cdfPlot.dispose() }
+}
+
+export function newExtractionWin(recipe: string, sel: string): ExtractionWin {
+  return {id: newId("E"), kind: "extraction", title: `Extraction ${recipe}`, recipe, selection: sel, groupBy: "wafer",
+    show: {box: true, cdf: false}, params: {}}
+}

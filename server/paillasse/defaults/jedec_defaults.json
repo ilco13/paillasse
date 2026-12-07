@@ -1,0 +1,18 @@
+{
+  "_comment": "JEDEC defaults catalogue (values and clause numbers only, never the standards' text). status=provisional: to be accepted clause by clause at milestone 0b.",
+  "tddb": {
+    "confidence_level": {"value": 0.95, "sided": "two", "clause": "Fixed decisions (spec)", "status": "accepted"},
+    "breakdown_criteria": {"value": ["jump", "noise", "hbd_level", "compliance"], "clause": "JESD263", "status": "provisional"},
+    "jump_ratio": {"value": 5.0, "clause": "JESD263", "status": "provisional"},
+    "hbd_level_A": {"value": 1e-6, "clause": "JESD263", "status": "provisional"},
+    "noise_window": {"value": 5, "clause": "JESD263", "status": "provisional"},
+    "noise_ratio": {"value": 4.0, "clause": "JESD263", "status": "provisional"},
+    "common_beta_check": {"value": "likelihood-ratio, alpha 0.05", "clause": "JESD263 A.9", "status": "provisional"},
+    "min_stress_conditions": {"value": 3, "clause": "JEP001-2A §9.2.1", "status": "provisional"},
+    "min_devices_per_condition": {"value": 20, "clause": "JEP001-2A §9.2.1", "status": "provisional"},
+    "min_lots": {"value": 3, "clause": "JEP001-2A §9.2.1", "status": "provisional"},
+    "acceleration_models": {"value": ["exponential", "power", "1/V"], "default": "exponential", "clause": "JEP122H", "status": "provisional"},
+    "area_scaling": {"value": "Poisson", "clause": "JESD263", "status": "provisional"},
+    "max_extrapolation_ratio_V": {"value": 0.5, "comment": "use voltage further than this fraction of the stressed range below the lowest stress voltage is flagged", "clause": "JESD263", "status": "provisional"}
+  }
+}

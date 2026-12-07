@@ -1,0 +1,545 @@
+"""Seeded mock data generator (REQ-MOCK-001..006).
+
+One command regenerates every HDF5 file of the mock catalogue from a seed. The true
+values are written next to the files (hdf5/truth.json), so tests can check that every
+extraction and analysis recovers them.
+
+File layout (the one the HDF5 mapping in config/hdf5_mapping.json expects):
+
+    hdf5/<technology>/<maskset>/<lot>_<test plan>_<release>.h5
+      root attrs: technology, maskset, lot, test_plan, release
+      /W01                  attrs: wafer, comment ("split=HVT dose=2e13")
+        /X+1Y-2             attrs: die_x, die_y
+          /<device>         attrs: meas, device, type, W, L, ...; datasets with a 'unit' attr
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import shutil
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import h5py
+import numpy as np
+
+K_B = 8.617333262e-5  # eV/K
+PHI_T = 0.0256926  # kT/q at 25 °C, V
+
+SEED = 20261207
+
+# ---------------------------------------------------------------- catalogue
+
+CATALOGUE = {
+    "T28LP": {
+        "M28A": {"lots": ["K2801", "K2802", "K2803"], "full": True},
+        "M28B": {"lots": ["K2811", "K2812", "K2813"], "full": False},
+    },
+    "T40HV": {
+        "M40A": {"lots": ["H4001", "H4002", "H4003"], "full": False},
+        "M40B": {"lots": ["H4011", "H4012", "H4013"], "full": False},
+    },
+}
+WAFERS = [1, 2, 3]
+# Process split per wafer, written in the wafer comment (REQ-DATA-012)
+WAFER_COMMENTS = {1: "split=REF", 2: "split=HVT dose=2e13", 3: "split=REF note: edge scratch"}
+SPLIT_DVT = {"REF": 0.0, "HVT": 0.040}
+# Test plan releases: r1 measured wafers 1-2, r2 measured wafers 2-3 (wafer 2 has both)
+RELEASES = {"r1": [1, 2], "r2": [2, 3]}
+# Lot factors used by every reliability mechanism (per-lot offsets), relative to the first lot
+LOT_FACTORS = [1.0, 2.23, 0.55]
+
+GEOMETRY = json.loads((Path(__file__).resolve().parents[1] / "defaults" / "wafer_geometry.json").read_text())
+
+
+def die_grid(maskset: str, edge_mm: float = 3.0) -> list[tuple[int, int]]:
+    """Dies fully inside the wafer minus the edge exclusion, from the wafer geometry."""
+    g = GEOMETRY[maskset]
+    r = g["diameter_mm"] / 2 - edge_mm
+    w, h = g["die_w_mm"], g["die_h_mm"]
+    out = []
+    n = int(r // min(w, h)) + 2
+    for ix in range(-n, n + 1):
+        for iy in range(-n, n + 1):
+            cx, cy = ix * w + g["offset_x_mm"], iy * h + g["offset_y_mm"]
+            corners = [(cx + sx * w / 2, cy + sy * h / 2) for sx in (-1, 1) for sy in (-1, 1)]
+            if all(math.hypot(x, y) <= r for x, y in corners):
+                out.append((ix, iy))
+    return out
+
+
+# ---------------------------------------------------------------- MOS model
+
+@dataclass
+class MosParams:
+    vt: float  # EKV threshold at Vd = 0 (V)
+    n: float  # slope factor
+    beta: float  # mu*Cox*W/L (A/V^2)
+    theta: float  # mobility degradation (1/V)
+    dibl: float  # V/V
+    ileak: float  # off-state floor (A)
+
+
+def ekv_id(vg, vd, p: MosParams):
+    """EKV-like drain current, valid from weak to strong inversion."""
+    vg = np.asarray(vg, float)
+    vd = np.asarray(vd, float)
+    vt = p.vt - p.dibl * vd
+    nphi = p.n * PHI_T
+
+    def f(v):
+        return np.log1p(np.exp(np.clip(v / 2, -80, 80))) ** 2
+
+    i_s = 2 * p.n * p.beta * PHI_T**2
+    i = i_s * (f((vg - vt) / nphi) - f((vg - vt - p.n * vd) / nphi))
+    i = i / (1 + p.theta * np.maximum(vg - vt, 0))
+    return i + p.ileak * (1 + vd)
+
+
+def recipe_truth(p: MosParams, vd_lin: float, vd_sat: float, vdd: float, w_um: float, l_um: float) -> dict:
+    """True values of the recipes, from the noise-free model on a fine grid (1 mV)."""
+    from paillasse.analysis import extract
+
+    vg = np.arange(-0.2, 1.2 + 1e-9, 0.001)
+    i_lin = ekv_id(vg, vd_lin, p) - p.ileak * (1 + vd_lin)  # without the floor
+    i_sat = ekv_id(vg, vd_sat, p) - p.ileak * (1 + vd_sat)
+    vt_gm = extract.vt_max_gm(vg, i_lin, vd_lin)
+    vt_cc = extract.vt_constant_current(vg, i_lin, w_um, l_um)
+    vt_cc_sat = extract.vt_constant_current(vg, i_sat, w_um, l_um)
+    return {
+        "Vth_model": p.vt - p.dibl * vd_lin,
+        "Vt_maxgm": vt_gm.value,
+        "Vt_cc": vt_cc.value,
+        "Vt_cc_sat": vt_cc_sat.value,
+        "DIBL_mV_per_V": 1000 * (vt_cc.value - vt_cc_sat.value) / (vd_sat - vd_lin),
+        "SS_mV_dec": 1000 * p.n * PHI_T * math.log(10),
+        "Ion": float(ekv_id(vdd, vd_sat, p) - p.ileak * (1 + vd_sat)),
+    }
+
+
+# ---------------------------------------------------------------- writer helpers
+
+def _ds(g: h5py.Group, name: str, data, unit: str):
+    d = g.create_dataset(name, data=np.asarray(data, dtype="f8"))
+    d.attrs["unit"] = unit
+    return d
+
+
+def _attrs(g, **kw):
+    for k, v in kw.items():
+        g.attrs[k] = v
+
+
+@dataclass
+class Truth:
+    seed: int
+    devices: dict = field(default_factory=dict)  # key "<lot>/W<w>/<die>/<device>/<release>" -> values
+    bad: dict = field(default_factory=dict)  # same key -> defect kind
+    mechanisms: dict = field(default_factory=dict)
+
+
+# ---------------------------------------------------------------- generator
+
+class Generator:
+    def __init__(self, out_dir: Path, seed: int = SEED):
+        self.out = Path(out_dir)
+        self.seed = seed
+        self.rng = np.random.default_rng(seed)
+        self.truth = Truth(seed=seed)
+
+    # -- Parametric test plan (PARAM_MOS) -------------------------------------
+    def param_file(self, tech, maskset, lot_index, lot, release, full: bool):
+        rng = self.rng
+        path = self.out / tech / maskset / f"{lot}_PARAM_MOS_{release}.h5"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        dies = die_grid(maskset)
+        hv = tech == "T40HV"
+        vds = (0.1, 5.0) if hv else (0.1, 1.1)
+        vdd = 5.0 if hv else 1.1
+        vg = np.round(np.arange(-0.2, (5.6 if hv else 1.2) + 1e-9, 0.1 if hv else 0.025), 6)
+        geoms = [(1.0, 0.5), (1.0, 0.1), (1.0, 0.06)] if not hv else [(10.0, 2.0), (10.0, 1.0), (10.0, 0.6)]
+        lot_dvt = [0.0, 0.012, -0.008][lot_index]
+        with h5py.File(path, "w") as f:
+            _attrs(f, technology=tech, maskset=maskset, lot=lot, test_plan="PARAM_MOS", release=release,
+                   wafer_diameter_mm=GEOMETRY[maskset]["diameter_mm"], generator_seed=self.seed)
+            for w in RELEASES[release]:
+                comment = WAFER_COMMENTS[w]
+                split = comment.split()[0].split("=")[1]
+                gw = f.create_group(f"W{w:02d}")
+                _attrs(gw, wafer=w, comment=comment)
+                # wafer-level systematic: radial Vt bowl
+                wafer_dvt = SPLIT_DVT[split] + lot_dvt + rng.normal(0, 0.004)
+                for (ix, iy) in dies:
+                    gd = gw.create_group(f"X{ix:+d}Y{iy:+d}")
+                    _attrs(gd, die_x=ix, die_y=iy)
+                    radial = 0.004 * (ix * ix + iy * iy) / 9
+                    date = f"2026-11-{10 + w + RELEASES[release].index(w):02d}"
+                    devices = [(f"NMOS_W{wd:g}_L{ld:g}", wd, ld, None) for wd, ld in geoms]
+                    if full:
+                        devices += [(f"NMOS_W1_L0.1_P{s}", 1.0, 0.1, s) for s in "AB"]
+                    for name, wd, ld, side in devices:
+                        # Pelgrom: sigma(Vt) = A_vt / sqrt(2 W L) per device, A_vt = 3 mV.um
+                        dvt_local = rng.normal(0, 0.003 / math.sqrt(2 * wd * ld))
+                        if hv:
+                            vt0 = 0.75 + 0.05 * math.exp(-(ld - 0.6) / 0.5)
+                            p = MosParams(vt=vt0 + wafer_dvt + radial + dvt_local, n=1.45 + rng.normal(0, 0.01),
+                                          beta=80e-6 * wd / ld, theta=0.15, dibl=0.004 / ld, ileak=2e-13)
+                        else:
+                            # short-channel roll-off around the L = 0.1 um reference (Vth 0.316 V at Vd = 0.1 V)
+                            dibl = 0.006 / ld
+                            rolloff = 0.035 * (math.exp(-ld / 0.04) - math.exp(-2.5)) / (1 - math.exp(-2.5))
+                            vt0 = 0.316 + dibl * 0.1 - rolloff
+                            p = MosParams(vt=vt0 + wafer_dvt + radial + dvt_local, n=1.352 + rng.normal(0, 0.008),
+                                          beta=300e-6 * wd / ld, theta=0.9, dibl=dibl, ileak=5e-13)
+                        key = f"{lot}/W{w:02d}/X{ix:+d}Y{iy:+d}/{name}/{release}"
+                        vgs = np.concatenate([vg for _ in vds])
+                        vdd_arr = np.concatenate([np.full(vg.size, v) for v in vds])
+                        i = ekv_id(vgs, vdd_arr, p)
+                        noise_rel, floor = 0.003, 2e-13
+                        defect = None
+                        u = rng.random()
+                        if full and u < 0.025:
+                            defect, noise_rel = "noise", 0.35
+                        elif full and u < 0.035:
+                            defect = "open"
+                        elif full and u < 0.042:
+                            defect = "short"
+                        if defect == "open":
+                            i = np.full_like(i, 1e-13)
+                        if defect == "short":
+                            i = vdd_arr / 2.0e3 + 1e-4
+                        meas = i * (1 + noise_rel * rng.standard_normal(i.size)) + floor * rng.standard_normal(i.size)
+                        ig = 1e-12 * np.exp(vgs / 0.4) * (1 + 0.05 * rng.standard_normal(i.size))
+                        if defect == "short":
+                            ig = ig + 1e-5
+                        g = gd.create_group(name)
+                        _attrs(g, meas="Id(Vg)", device=name, type="NMOS", W=wd, L=ld, T=25.0, date=date,
+                               Vd_steps=np.array(vds), points_per_step=vg.size)
+                        if side:
+                            _attrs(g, pair=f"P1", side=side)
+                        _ds(g, "Vg", vgs, "V")
+                        _ds(g, "Vd", vdd_arr, "V")
+                        _ds(g, "Id", meas, "A")
+                        _ds(g, "Ig", ig, "A")
+                        if defect:
+                            self.truth.bad[key] = defect
+                        t = recipe_truth(p, vds[0], vds[1], vdd, wd, ld)
+                        t.update(lot=lot, wafer=w, split=split, W=wd, L=ld)
+                        self.truth.devices[key] = t
+                    if full:
+                        self._param_extras(gd, rng, date)
+        return path
+
+    def _param_extras(self, gd, rng, date):
+        """Id(Vd), C(V), Kelvin resistor and diode on each die of full masksets."""
+        p = MosParams(vt=0.33 + rng.normal(0, 0.005), n=1.35, beta=300e-6 * 10, theta=0.9, dibl=0.0112, ileak=5e-13)
+        vd = np.round(np.arange(0, 1.1 + 1e-9, 0.05), 6)
+        vgs = (0.6, 0.9, 1.2)
+        g = gd.create_group("NMOS_W1_L0.1_IDVD")
+        _attrs(g, meas="Id(Vd)", device="NMOS_W1_L0.1_IDVD", type="NMOS", W=1.0, L=0.1, T=25.0, date=date)
+        _ds(g, "Vd", np.tile(vd, len(vgs)), "V")
+        _ds(g, "Vg", np.repeat(vgs, vd.size), "V")
+        idv = np.concatenate([ekv_id(v, vd, p) for v in vgs])
+        _ds(g, "Id", idv * (1 + 0.003 * rng.standard_normal(idv.size)), "A")
+        # C(V) at two frequencies, split given by attributes (method "attributes")
+        v = np.round(np.arange(-2, 2 + 1e-9, 0.1), 6)
+        cox, vfb = 2.0e-12, -0.9 + rng.normal(0, 0.01)
+        cs = []
+        for fr in (1e4, 1e5):
+            c = cox * (0.35 + 0.65 / (1 + np.exp((v - vfb) / 0.18)) + 0.65 * (1 / (1 + np.exp(-(v - 0.4) / 0.15))) * (1 if fr < 5e4 else 0.05))
+            cs.append(c * (1 + 0.002 * rng.standard_normal(v.size)))
+        g = gd.create_group("MOSCAP_100x100")
+        _attrs(g, meas="C(V)", device="MOSCAP_100x100", type="MOSCAP", W=100.0, L=100.0, T=25.0, date=date,
+               f_steps=np.array([1e4, 1e5]), points_per_step=v.size)
+        _ds(g, "V", np.tile(v, 2), "V")
+        _ds(g, "C", np.concatenate(cs), "F")
+        _ds(g, "G", np.concatenate(cs) * 1e3, "S")
+        # Kelvin resistor
+        r = 125.0 * (1 + rng.normal(0, 0.01))
+        i = np.linspace(-1e-3, 1e-3, 21)
+        g = gd.create_group("RES_KELVIN_W2_L50")
+        _attrs(g, meas="R", device="RES_KELVIN_W2_L50", type="RES", W=2.0, L=50.0, structure="kelvin", T=25.0, date=date)
+        _ds(g, "I", i, "A")
+        _ds(g, "V", r * i + 2e-6 * rng.standard_normal(i.size), "V")
+        # Diode
+        vf = np.round(np.arange(0, 0.9 + 1e-9, 0.02), 6)
+        i_d = 1e-14 * (np.exp(vf / (1.02 * PHI_T)) - 1)
+        i_d = np.where(i_d > 1e-4, 1e-4 + (i_d - 1e-4) * 0.02, i_d)
+        g = gd.create_group("DIODE_NP_10x10")
+        _attrs(g, meas="I(V)", device="DIODE_NP_10x10", type="DIODE", W=10.0, L=10.0, T=25.0, date=date)
+        _ds(g, "V", vf, "V")
+        _ds(g, "I", np.abs(i_d * (1 + 0.003 * rng.standard_normal(vf.size))) + 1e-14, "A")
+
+    # -- TDDB CVS --------------------------------------------------------------
+    def tddb_cvs(self, tech, maskset, lots):
+        rng = self.rng
+        beta, gamma, eta_ref, v_ref = 2.0, 7.0, 500.0, 3.8
+        voltages, n_per, t_end, temp, area = (3.6, 3.8, 4.0), 40, 5000.0, 125.0, 1e-5
+        t = np.logspace(-1, math.log10(t_end), 160)
+        dies = die_grid(maskset)
+        truth = {"model": "Weibull, exponential V acceleration, per-lot offsets",
+                 "beta": beta, "gamma_per_V": gamma, "eta_ref_s": eta_ref, "V_ref": v_ref,
+                 "lot_factors": dict(zip(lots, LOT_FACTORS)), "T_C": temp, "area_cm2": area, "t_end_s": t_end,
+                 "devices": {}}
+        for li, lot in enumerate(lots):
+            path = self.out / tech / maskset / f"{lot}_TDDB_CVS_r1.h5"
+            with h5py.File(path, "w") as f:
+                _attrs(f, technology=tech, maskset=maskset, lot=lot, test_plan="TDDB_CVS", release="r1",
+                       wafer_diameter_mm=GEOMETRY[maskset]["diameter_mm"], generator_seed=self.seed)
+                gw = f.create_group("W01")
+                _attrs(gw, wafer=1, comment=WAFER_COMMENTS[1])
+                k = 0
+                for v in voltages:
+                    eta = eta_ref * math.exp(-gamma * (v - v_ref)) * LOT_FACTORS[li]
+                    for j in range(n_per):
+                        ix, iy = dies[k % len(dies)]
+                        k += 1
+                        gd = gw.require_group(f"X{ix:+d}Y{iy:+d}")
+                        _attrs(gd, die_x=ix, die_y=iy)
+                        tbd = eta * (-math.log(1 - rng.random())) ** (1 / beta)
+                        i0 = 1e-9 * math.exp(3 * (v - v_ref))
+                        i = i0 * (1 + 0.15 * (t / eta) ** 0.3) * (1 + 0.02 * rng.standard_normal(t.size))
+                        bd = t >= tbd
+                        i = np.where(bd, 1e-3 * (1 + 0.001 * rng.standard_normal(t.size)), i)
+                        name = f"CAP_V{v:.1f}_{j:02d}"
+                        g = gd.create_group(name)
+                        _attrs(g, meas="I(t)", device=name, type="GOX", V_stress=v, T=temp, area_cm2=area,
+                               compliance_A=1e-3, stress="CVS", date="2026-10-20")
+                        _ds(g, "t", t, "s")
+                        _ds(g, "I", i, "A")
+                        idx = int(np.argmax(bd)) if bd.any() else None
+                        truth["devices"][f"{lot}/W01/X{ix:+d}Y{iy:+d}/{name}"] = {
+                            "tbd_true": tbd, "t_event": float(t[idx]) if idx is not None else None,
+                            "censored": idx is None, "V": v, "lot": lot}
+        self.truth.mechanisms["TDDB_CVS"] = truth
+
+    # -- TDDB CCS (V(t) under constant current) --------------------------------
+    def tddb_ccs(self, tech, maskset, lots):
+        rng = self.rng
+        beta, eta, j_stress, area = 2.0, 800.0, 0.05, 1e-5
+        t = np.logspace(-1, 4, 150)
+        truth = {"beta": beta, "eta_s": eta, "lot_factors": dict(zip(lots, LOT_FACTORS)), "J_A_cm2": j_stress, "devices": {}}
+        for li, lot in enumerate(lots):
+            path = self.out / tech / maskset / f"{lot}_TDDB_CCS_r1.h5"
+            with h5py.File(path, "w") as f:
+                _attrs(f, technology=tech, maskset=maskset, lot=lot, test_plan="TDDB_CCS", release="r1")
+                gw = f.create_group("W03")
+                _attrs(gw, wafer=3, comment=WAFER_COMMENTS[3])
+                for j in range(30):
+                    gd = gw.require_group(f"X{j % 5 - 2:+d}Y{j // 5 - 3:+d}")
+                    _attrs(gd, die_x=j % 5 - 2, die_y=j // 5 - 3)
+                    tbd = eta * LOT_FACTORS[li] * (-math.log(1 - rng.random())) ** (1 / beta)
+                    v = 4.2 - 0.05 * np.log10(1 + t) + 0.005 * rng.standard_normal(t.size)
+                    v = np.where(t >= tbd, 0.8 + 0.02 * rng.standard_normal(t.size), v)
+                    name = f"CAP_CCS_{j:02d}"
+                    g = gd.create_group(name)
+                    _attrs(g, meas="V(t)", device=name, type="GOX", J_stress=j_stress, I_stress=j_stress * area,
+                           T=125.0, area_cm2=area, stress="CCS", date="2026-10-22")
+                    _ds(g, "t", t, "s")
+                    _ds(g, "V", v, "V")
+                    truth["devices"][f"{lot}/W03/{name}"] = {"tbd_true": tbd, "Qbd_true": tbd * j_stress}
+        self.truth.mechanisms["TDDB_CCS"] = truth
+
+    # -- Voltage ramps ---------------------------------------------------------
+    def ramps(self, tech, maskset, lots):
+        rng = self.rng
+        v = np.round(np.arange(0, 10 + 1e-9, 0.05), 6)
+        truth = {"VBD_mean": 7.05, "VBD_sigma": 0.15, "devices": {}}
+        for lot in lots:
+            path = self.out / tech / maskset / f"{lot}_RAMP_r1.h5"
+            with h5py.File(path, "w") as f:
+                _attrs(f, technology=tech, maskset=maskset, lot=lot, test_plan="RAMP", release="r1")
+                gw = f.create_group("W02")
+                _attrs(gw, wafer=2, comment=WAFER_COMMENTS[2])
+                for j in range(40):
+                    gd = gw.require_group(f"X{j % 6 - 3:+d}Y{j // 6 - 3:+d}")
+                    _attrs(gd, die_x=j % 6 - 3, die_y=j // 6 - 3)
+                    vbd = rng.normal(7.05, 0.15)
+                    i = 1e-12 * np.exp(v / 0.8) * (1 + 0.02 * rng.standard_normal(v.size))
+                    i = np.where(v >= vbd, 1e-3, np.minimum(i, 1e-3))
+                    name = f"CAP_RAMP_{j:02d}"
+                    g = gd.create_group(name)
+                    _attrs(g, meas="I(V) ramp", device=name, type="GOX", T=25.0, area_cm2=1e-5, compliance_A=1e-3,
+                           ramp_rate_V_s=0.5, date="2026-10-18")
+                    _ds(g, "V", v, "V")
+                    _ds(g, "I", i, "A")
+                    hit = v[v >= vbd]
+                    truth["devices"][f"{lot}/W02/{name}"] = {"VBD_true": vbd, "V_event": float(hit[0]) if hit.size else None}
+        self.truth.mechanisms["RAMP"] = truth
+
+    # -- EM, HCI, BTI, NVM (data for later milestones) --------------------------
+    def em(self, tech, maskset, lots):
+        rng = self.rng
+        sigma, n_black, ea, t50_ref = 0.3, 2.0, 0.85, 200.0  # hours at (j_ref, T_ref)
+        conds = [(2.0, 300.0), (2.0, 325.0), (3.0, 300.0)]  # MA/cm2, °C
+        t = np.linspace(0, 1000, 201)  # h
+        truth = {"sigma": sigma, "n": n_black, "Ea_eV": ea, "t50_ref_h": t50_ref, "j_ref": 2.0, "T_ref_C": 300.0,
+                 "lot_factors": dict(zip(lots, LOT_FACTORS)), "criterion_dR_pct": 10.0}
+        for li, lot in enumerate(lots):
+            path = self.out / tech / maskset / f"{lot}_EM_r1.h5"
+            with h5py.File(path, "w") as f:
+                _attrs(f, technology=tech, maskset=maskset, lot=lot, test_plan="EM", release="r1")
+                gw = f.create_group("W01")
+                _attrs(gw, wafer=1, comment=WAFER_COMMENTS[1])
+                gd = gw.create_group("X+0Y+0")
+                _attrs(gd, die_x=0, die_y=0)
+                for (j, temp) in conds:
+                    af = (j / 2.0) ** -n_black * math.exp(ea / K_B * (1 / (temp + 273.15) - 1 / 573.15))
+                    for k in range(20):
+                        tf = t50_ref * LOT_FACTORS[li] * af * math.exp(sigma * rng.standard_normal())
+                        r0 = 10.0 * (1 + 0.01 * rng.standard_normal())
+                        r = r0 * (1 + 0.1 * np.clip(t / tf, 0, None) ** 2)
+                        r = np.where(t > tf * 1.05, r0 * 50, r) * (1 + 0.001 * rng.standard_normal(t.size))
+                        name = f"EM_j{j:g}_T{temp:g}_{k:02d}"
+                        g = gd.create_group(name)
+                        _attrs(g, meas="R(t)", device=name, type="EM_LINE", j_MA_cm2=j, T=temp, material="Cu")
+                        _ds(g, "t", t, "h")
+                        _ds(g, "R", r, "Ohm")
+        self.truth.mechanisms["EM"] = truth
+
+    def hci(self, tech, maskset, lots):
+        rng = self.rng
+        b, n_kin, tau_ref, v_ref = 55.3, 0.45, 1e4, 2.0
+        t = np.logspace(0, 4, 25)
+        truth = {"model": "Takeda tau = tau0 exp(B/Vd)", "B_V": b, "n": n_kin, "tau_ref_s": tau_ref,
+                 "V_ref": v_ref, "criterion_pct": 10.0, "lot_factors": dict(zip(lots, LOT_FACTORS))}
+        for li, lot in enumerate(lots):
+            path = self.out / tech / maskset / f"{lot}_HCI_r1.h5"
+            with h5py.File(path, "w") as f:
+                _attrs(f, technology=tech, maskset=maskset, lot=lot, test_plan="HCI", release="r1")
+                gw = f.create_group("W01")
+                _attrs(gw, wafer=1, comment=WAFER_COMMENTS[1])
+                gd = gw.create_group("X+1Y+0")
+                _attrs(gd, die_x=1, die_y=0)
+                for vd in (1.6, 1.8, 2.0):
+                    tau = tau_ref * math.exp(b * (1 / vd - 1 / v_ref)) * LOT_FACTORS[li]
+                    for k in range(5):
+                        d = 10.0 * (t / (tau * math.exp(0.1 * rng.standard_normal()))) ** n_kin
+                        name = f"NMOS_HCI_Vd{vd:g}_{k}"
+                        g = gd.create_group(name)
+                        _attrs(g, meas="Idsat(t)", device=name, type="NMOS", W=1.0, L=0.1, Vd_stress=vd, Vg_stress=vd / 2,
+                               T=25.0)
+                        _ds(g, "t", t, "s")
+                        _ds(g, "Idsat", 6e-4 * (1 - d / 100) * (1 + 0.0005 * rng.standard_normal(t.size)), "A")
+        self.truth.mechanisms["HCI"] = truth
+
+    def bti(self, tech, maskset, lots):
+        rng = self.rng
+        a, gamma, n_kin, ea = 2.0e-3, 3.0, 0.17, 0.12
+        ts = np.logspace(0, 4, 20)
+        tr = np.logspace(-3, 3, 13)
+        truth = {"A": a, "gamma_per_V": gamma, "n": n_kin, "Ea_eV": ea, "recovery_frac_per_dec": 0.06}
+        for lot in lots:
+            path = self.out / tech / maskset / f"{lot}_BTI_r1.h5"
+            with h5py.File(path, "w") as f:
+                _attrs(f, technology=tech, maskset=maskset, lot=lot, test_plan="BTI", release="r1")
+                gw = f.create_group("W01")
+                _attrs(gw, wafer=1, comment=WAFER_COMMENTS[1])
+                gd = gw.create_group("X-1Y+0")
+                _attrs(gd, die_x=-1, die_y=0)
+                for vg in (-1.6, -1.8, -2.0):
+                    for temp in (125.0,):
+                        for k in range(4):
+                            dv = a * math.exp(gamma * abs(vg)) * ts**n_kin * math.exp(-ea / K_B * (1 / (temp + 273.15) - 1 / 398.15))
+                            dv *= math.exp(0.05 * rng.standard_normal())
+                            rec = dv[-1] * (1 - 0.06 * np.log10(1 + tr / 1e-3))
+                            name = f"PMOS_NBTI_Vg{vg:g}_{k}"
+                            g = gd.create_group(name)
+                            _attrs(g, meas="dVt(t)", device=name, type="PMOS", W=1.0, L=0.1, Vg_stress=vg, T=temp)
+                            _ds(g, "t", np.concatenate([ts, ts[-1] + tr]), "s")
+                            _ds(g, "dVt", np.concatenate([dv, rec]) * 1e3, "mV")
+                            _ds(g, "phase", np.concatenate([np.zeros(ts.size), np.ones(tr.size)]), "")
+        self.truth.mechanisms["BTI"] = truth
+
+    def nvm(self, tech, maskset, lots):
+        rng = self.rng
+        cyc = np.unique(np.round(np.logspace(0, 5, 26)))
+        ea = 1.1
+        truth = {"retention_Ea_eV": ea, "endurance_window_close_V_per_dec": 0.08}
+        for lot in lots[:1]:
+            path = self.out / tech / maskset / f"{lot}_NVM_r1.h5"
+            with h5py.File(path, "w") as f:
+                _attrs(f, technology=tech, maskset=maskset, lot=lot, test_plan="NVM", release="r1")
+                gw = f.create_group("W01")
+                _attrs(gw, wafer=1, comment=WAFER_COMMENTS[1])
+                gd = gw.create_group("X+0Y+1")
+                _attrs(gd, die_x=0, die_y=1)
+                for cell in range(16):
+                    par = "odd" if cell % 2 else "even"
+                    close = 0.08 * np.log10(cyc) + (0.01 if par == "odd" else 0)
+                    g = gd.create_group(f"CELL_{cell:02d}_END")
+                    _attrs(g, meas="Vt(cycles)", device=f"CELL_{cell:02d}", type="FG", cell=cell, parity=par, T=25.0)
+                    _ds(g, "cycles", cyc, "")
+                    _ds(g, "Vt_prog", 5.0 - close + 0.02 * rng.standard_normal(cyc.size), "V")
+                    _ds(g, "Vt_erase", 1.0 + close + 0.02 * rng.standard_normal(cyc.size), "V")
+                    for temp in (150.0, 200.0, 250.0):
+                        tb = np.logspace(0, 3, 10)
+                        k = 0.02 * math.exp(-ea / K_B * (1 / (temp + 273.15) - 1 / 523.15))
+                        g = gd.create_group(f"CELL_{cell:02d}_BAKE_{temp:g}")
+                        _attrs(g, meas="Vt(bake)", device=f"CELL_{cell:02d}", type="FG", cell=cell, parity=par,
+                               bake_T=temp, history="fresh", state="prog")
+                        _ds(g, "t_bake", tb, "h")
+                        _ds(g, "Vt", 5.0 - 0.5 * np.log10(1 + k * tb) + 0.01 * rng.standard_normal(tb.size), "V")
+        self.truth.mechanisms["NVM"] = truth
+
+    # -- Foreign lab set and own-file example -----------------------------------
+    def foreign(self):
+        """A 'foreign lab' Id(Vg) set: other names (VGATE, IDRAIN in mA), Vd = 50 mV as an attribute."""
+        rng = self.rng
+        path = self.out / "T28LP" / "M28A" / "EXT01_LABX_IDVG_r1.h5"
+        vg = np.round(np.arange(0, 1.2 + 1e-9, 0.02), 6)
+        with h5py.File(path, "w") as f:
+            _attrs(f, technology="T28LP", maskset="M28A", lot="EXT01", test_plan="LABX_IDVG", release="r1", lab="LabX")
+            gw = f.create_group("W05")
+            _attrs(gw, wafer=5, comment="split=REF source=LabX")
+            for k in range(8):
+                gd = gw.create_group(f"X{k % 3 - 1:+d}Y{k // 3 - 1:+d}")
+                _attrs(gd, die_x=k % 3 - 1, die_y=k // 3 - 1)
+                p = MosParams(vt=0.33 + rng.normal(0, 0.006), n=1.352, beta=300e-6 * 10, theta=0.9, dibl=0.0112, ileak=5e-13)
+                g = gd.create_group("N_10_01")
+                _attrs(g, meas="IDVG_LABX", device="N_10_01", type="NMOS", W=1.0, L=0.1, VDRAIN=0.05, TEMP=25.0)
+                _ds(g, "VGATE", vg, "V")
+                _ds(g, "IDRAIN", ekv_id(vg, 0.05, p) * 1e3 * (1 + 0.003 * rng.standard_normal(vg.size)), "mA")
+
+    # -- Live folder: a growing TDDB file for live runs -------------------------
+    def live_seed(self):
+        live = self.out / "live"
+        live.mkdir(parents=True, exist_ok=True)
+        (live / "README.txt").write_text("Run `python -m paillasse.cli feed` to fill this folder over time (live runs).\n")
+
+    def run(self) -> Truth:
+        if self.out.exists():
+            for p in self.out.iterdir():
+                if p.name == "own":
+                    continue  # never delete the user's own files
+                if p.is_dir():
+                    shutil.rmtree(p)
+                else:
+                    p.unlink()
+        self.out.mkdir(parents=True, exist_ok=True)
+        (self.out / "own").mkdir(exist_ok=True)
+        for tech, masks in CATALOGUE.items():
+            for maskset, info in masks.items():
+                for li, lot in enumerate(info["lots"]):
+                    for rel in RELEASES:
+                        self.param_file(tech, maskset, li, lot, rel, info["full"])
+                if info["full"]:
+                    self.tddb_cvs(tech, maskset, info["lots"])
+                    self.tddb_ccs(tech, maskset, info["lots"])
+                    self.ramps(tech, maskset, info["lots"])
+                    self.em(tech, maskset, info["lots"])
+                    self.hci(tech, maskset, info["lots"])
+                    self.bti(tech, maskset, info["lots"])
+                    self.nvm(tech, maskset, info["lots"])
+        self.foreign()
+        self.live_seed()
+        truth = {"seed": self.seed, "devices": self.truth.devices, "bad": self.truth.bad,
+                 "mechanisms": self.truth.mechanisms}
+        (self.out / "truth.json").write_text(json.dumps(truth, indent=1))
+        return self.truth
+
+
+def generate(out_dir: Path, seed: int = SEED) -> Path:
+    Generator(out_dir, seed).run()
+    return Path(out_dir) / "truth.json"

@@ -1,0 +1,228 @@
+"""Statistics engine (REQ-STAT-001..006).
+
+Maximum likelihood with right-censoring for Weibull and lognormal life data, written as
+location-scale models on log time:  ln t = mu(covariates, group) + s * z,
+with z standard smallest-extreme-value (Weibull, s = 1/beta) or standard normal (lognormal).
+
+- One model shared by all groups (lots or splits): same shape and same acceleration;
+  each group gets its own offset on the log time scale (per-lot offsets).
+- Wald intervals from the observed information, a likelihood-ratio interval for the shape,
+  and a warning when the two disagree.
+- Model selection by AIC, with the runner-up shown.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+
+import numpy as np
+from scipy import optimize, stats
+
+ACCEL = {
+    # g(V) on ln(eta): each returns d(ln eta) relative to V_ref, parameter p
+    "exponential": lambda v, vref, p: -p * (v - vref),
+    "power": lambda v, vref, p: -p * np.log(v / vref),
+    "1/V": lambda v, vref, p: p * (1 / v - 1 / vref),
+}
+ACCEL_LABEL = {"exponential": "γ (1/V)", "power": "n", "1/V": "G (V)"}
+
+
+def _z_logpdf_logsf(dist: str, z):
+    if dist == "weibull":
+        ez = np.exp(np.clip(z, -700, 700))
+        return z - ez, -ez
+    return stats.norm.logpdf(z), stats.norm.logsf(z)
+
+
+def quantile_z(dist: str, p: float) -> float:
+    return math.log(-math.log(1 - p)) if dist == "weibull" else float(stats.norm.ppf(p))
+
+
+@dataclass
+class LifeData:
+    t: np.ndarray  # event or censoring times
+    failed: np.ndarray  # bool
+    group: np.ndarray  # int group index
+    v: np.ndarray  # stress covariate (may be all equal)
+    groups: list  # group names
+
+
+def _unpack(theta, ng, has_acc):
+    log_s = theta[0]
+    a = theta[1 : 1 + ng]
+    p = theta[1 + ng] if has_acc else 0.0
+    return log_s, a, p
+
+
+def negloglik(theta, d: LifeData, dist: str, accel: str | None, vref: float) -> float:
+    ng = len(d.groups)
+    log_s, a, p = _unpack(theta, ng, accel is not None)
+    s = math.exp(log_s)
+    mu = a[d.group] + (ACCEL[accel](d.v, vref, p) if accel else 0.0)
+    lt = np.log(d.t)
+    z = (lt - mu) / s
+    lpdf, lsf = _z_logpdf_logsf(dist, z)
+    ll = np.where(d.failed, lpdf - log_s - lt, lsf)
+    return -float(np.sum(ll))
+
+
+def _hessian(f, x, h=1e-4):
+    n = x.size
+    H = np.zeros((n, n))
+    fx = f(x)
+    for i in range(n):
+        for j in range(i, n):
+            ei = np.zeros(n)
+            ej = np.zeros(n)
+            ei[i] = h
+            ej[j] = h
+            if i == j:
+                H[i, i] = (f(x + ei) - 2 * fx + f(x - ei)) / h**2
+            else:
+                H[i, j] = H[j, i] = (f(x + ei + ej) - f(x + ei - ej) - f(x - ei + ej) + f(x - ei - ej)) / (4 * h * h)
+    return H
+
+
+@dataclass
+class Fit:
+    dist: str
+    accel: str | None
+    vref: float
+    theta: np.ndarray
+    cov: np.ndarray
+    nll: float
+    data: LifeData
+
+    @property
+    def k(self) -> int:
+        return self.theta.size
+
+    @property
+    def aic(self) -> float:
+        return 2 * self.k + 2 * self.nll
+
+    @property
+    def shape(self) -> float:
+        s = math.exp(self.theta[0])
+        return 1 / s if self.dist == "weibull" else s
+
+    def shape_ci(self, level=0.95):
+        z = stats.norm.ppf(0.5 + level / 2)
+        se = math.sqrt(max(self.cov[0, 0], 0))
+        lo, hi = self.theta[0] - z * se, self.theta[0] + z * se
+        if self.dist == "weibull":
+            return math.exp(-hi), math.exp(-lo)
+        return math.exp(lo), math.exp(hi)
+
+    def log_quantile(self, p: float, group: int, v: float, area_ratio: float = 1.0):
+        """ln t_p for a group at stress v, with Poisson area scaling (Weibull) A_test/A_use = area_ratio."""
+        ng = len(self.data.groups)
+
+        def f(th):
+            log_s, a, pp = _unpack(th, ng, self.accel is not None)
+            s = math.exp(log_s)
+            mu = a[group] + (ACCEL[self.accel](np.array(v), self.vref, pp) if self.accel else 0.0)
+            if self.dist == "weibull":
+                mu = mu + s * math.log(area_ratio)  # eta_use = eta * (A_test/A_use)^(1/beta)
+            return float(mu + s * quantile_z(self.dist, p))
+
+        return f(self.theta), self._grad(f)
+
+    def _grad(self, f, h=1e-6):
+        g = np.zeros(self.theta.size)
+        for i in range(self.theta.size):
+            e = np.zeros(self.theta.size)
+            e[i] = h
+            g[i] = (f(self.theta + e) - f(self.theta - e)) / (2 * h)
+        return g
+
+    def ci_log(self, val, grad, level=0.95):
+        z = stats.norm.ppf(0.5 + level / 2)
+        se = math.sqrt(max(float(grad @ self.cov @ grad), 0))
+        return val - z * se, val + z * se, se
+
+
+def fit(d: LifeData, dist: str = "weibull", accel: str | None = None, vref: float | None = None) -> Fit:
+    ng = len(d.groups)
+    vref = float(np.median(d.v)) if vref is None else vref
+    lt = np.log(d.t)
+    a0 = []
+    for gi in range(ng):
+        m = d.group == gi
+        a0.append(float(np.mean(lt[m])) + 0.5 if m.any() else float(np.mean(lt)))
+    x0 = np.array([math.log(0.5)] + a0 + ([0.0] if accel else []))
+
+    def f(th):
+        return negloglik(th, d, dist, accel, vref)
+
+    res = optimize.minimize(f, x0, method="BFGS", options={"gtol": 1e-7, "maxiter": 2000})
+    res = optimize.minimize(f, res.x, method="Nelder-Mead", options={"xatol": 1e-8, "fatol": 1e-10, "maxiter": 20000})
+    H = _hessian(f, res.x)
+    try:
+        cov = np.linalg.inv(H)
+    except np.linalg.LinAlgError:
+        cov = np.linalg.pinv(H)
+    return Fit(dist, accel, vref, res.x, cov, float(res.fun), d)
+
+
+def lr_shape_ci(ft: Fit, level=0.95, n_grid=41):
+    """Profile-likelihood interval for the shape parameter."""
+    crit = stats.chi2.ppf(level, 1) / 2
+    ng = len(ft.data.groups)
+    base = ft.nll
+
+    def prof(log_s):
+        def f(rest):
+            return negloglik(np.concatenate([[log_s], rest]), ft.data, ft.dist, ft.accel, ft.vref)
+        r = optimize.minimize(f, ft.theta[1:], method="BFGS")
+        return r.fun - base
+
+    def edge(direction):
+        lo, hi = ft.theta[0], ft.theta[0] + direction * 0.05
+        while prof(hi) < crit and abs(hi - lo) < 5:
+            hi = ft.theta[0] + 2 * (hi - ft.theta[0])
+        for _ in range(30):
+            mid = (lo + hi) / 2
+            if prof(mid) < crit:
+                lo = mid
+            else:
+                hi = mid
+        return (lo + hi) / 2
+
+    a, b = edge(-1), edge(+1)
+    _ = ng
+    if ft.dist == "weibull":
+        return math.exp(-b), math.exp(-a)
+    return math.exp(a), math.exp(b)
+
+
+def plotting_positions(t: np.ndarray, failed: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Failure times and their cumulative probability (Kaplan-Meier, mid-step), for probability plots."""
+    o = np.argsort(t, kind="stable")
+    t, failed = t[o], failed[o]
+    n = t.size
+    s = 1.0
+    xs, fs = [], []
+    for i in range(n):
+        at_risk = n - i
+        if failed[i]:
+            s_new = s * (at_risk - 1) / at_risk
+            xs.append(t[i])
+            fs.append(1 - (s + s_new) / 2)
+            s = s_new
+    return np.array(xs), np.array(fs)
+
+
+def weibit(F):
+    F = np.asarray(F, float)
+    return np.log(-np.log(1 - F))
+
+
+def describe(values) -> dict:
+    v = np.asarray([x for x in values if x is not None and np.isfinite(x)], float)
+    if v.size == 0:
+        return {"N": 0}
+    q1, med, q3 = np.percentile(v, [25, 50, 75])
+    return {"N": int(v.size), "mean": float(v.mean()), "median": float(med), "sigma": float(v.std(ddof=1)) if v.size > 1 else 0.0,
+            "min": float(v.min()), "max": float(v.max()), "q1": float(q1), "q3": float(q3)}
