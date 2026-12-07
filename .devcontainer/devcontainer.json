@@ -1,0 +1,16 @@
+{
+  // GitHub Codespaces: try Paillasse from a browser (an iPad too). The first start installs the
+  // pinned packages and builds the web app (a few minutes); the app then starts by itself and its
+  // forwarded port opens in the browser. Users: alice (port 8443) and bob (8444).
+  "name": "Paillasse",
+  "image": "mcr.microsoft.com/devcontainers/python:3.13",
+  "features": {"ghcr.io/devcontainers/features/node:1": {"version": "22"}},
+  "postCreateCommand": "python scripts/setup_dev.py",
+  "postAttachCommand": ".venv/bin/python start-paillasse.py --http --user alice --user bob --no-browser",
+  "forwardPorts": [8443, 8444],
+  "portsAttributes": {
+    "8443": {"label": "Paillasse (alice)", "onAutoForward": "openBrowser"},
+    "8444": {"label": "Paillasse (bob)", "onAutoForward": "silent"}
+  },
+  "hostRequirements": {"cpus": 2, "memory": "4gb"}
+}
