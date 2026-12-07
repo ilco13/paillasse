@@ -141,3 +141,9 @@ table.grid td.num { text-align: right; font-family: var(--mono); }
 .helper-pop .flist div:hover { background: var(--hover); }
 .helper-pop .flist div.grey { color: var(--muted); cursor: default; }
 .helper-pop .grp { font-weight: 600; color: var(--muted); background: var(--bg); }
+
+/* window buttons on dockview tab bars (float/dock, maximise, move side bar) */
+.win-actions { display: flex; align-items: center; gap: 2px; height: 100%; padding: 0 4px; }
+.win-actions button { border: none; background: none; padding: 0 5px; font-size: 13px; line-height: 1; color: var(--muted); cursor: pointer; }
+.win-actions button:hover { color: var(--text); background: var(--hover); }
+.pane.desk { background: repeating-linear-gradient(45deg, transparent 0 14px, var(--hover) 14px 15px); }

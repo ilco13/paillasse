@@ -9,7 +9,7 @@ import {
   LinearScale, LogAxis, LogColorMapper, LogScale, Range1d, Span, BoxAnnotation, TapTool, Legend, LegendItem,
   PanTool, WheelZoomTool, BoxZoomTool, ResetTool, SaveTool,
 } from "@bokeh/bokehjs/build/js/lib/api/models"
-import {MouseMove, MouseLeave} from "@bokeh/bokehjs/build/js/lib/core/bokeh_events"
+import {MouseMove, MouseLeave, SelectionGeometry} from "@bokeh/bokehjs/build/js/lib/core/bokeh_events"
 
 export type GlyphType = "multi_line" | "scatter" | "line" | "segment" | "rect" | "vbar" | "text"
 
@@ -79,6 +79,7 @@ export class Plot {
   handlers: Handlers
   theme: Theme
   silent = false
+  cleared = new Set<string>()
   ro: ResizeObserver
   y2map: {y: [number, number]; y2: [number, number]; ylog: boolean; y2log: boolean} | null = null
   building: Promise<void> | null = null
@@ -136,7 +137,7 @@ export class Plot {
       x_axis_type: scene.x.log ? "log" : "linear",
       y_axis_type: scene.y.log ? "log" : "linear",
       tools, toolbar_location: "right",
-      output_backend: scene.dense ? "webgl" : "canvas",
+      output_backend: "canvas", // never WebGL: its shader compiler needs eval, which the security policy forbids
       match_aspect: !!scene.aspect,
       background_fill_color: c.bg, border_fill_color: c.border,
       min_border_left: 60, min_border_bottom: 45,
@@ -184,11 +185,15 @@ export class Plot {
       this.renderers.set(g.id, r)
       if (g.selectable) {
         selectable.push(r)
+        const cleared = this.cleared
         r.selection_glyph = null
         r.nonselection_glyph = null
         src.selected.change.connect(() => {
           if (this.silent) return
           const idx: number[] = Array.from(src.selected.indices as number[])
+          // Bokeh signals one selection more than once; the repeat comes after it was cleared here
+          if (!idx.length && cleared.has(g.id)) { cleared.delete(g.id); return }
+          if (idx.length) cleared.add(g.id); else cleared.delete(g.id)
           const op = mods.alt ? "remove" : mods.ctrl ? "toggle" : mods.shift ? "add" : "replace"
           this.silent = true
           src.selected.indices = []
@@ -199,8 +204,22 @@ export class Plot {
       if (g.hover) hoverable.push([r, g.hover])
     }
     if (selectable.length) {
-      fig.add_tools(new LassoSelectTool({renderers: selectable}), new BoxSelectTool({renderers: selectable}),
-        new TapTool({renderers: selectable}))
+      // lasso and box: Bokeh draws the region and reports its final geometry; the hit test is done
+      // here, on the selectable glyphs (Bokeh's own region selection found no hits on these glyphs)
+      const lasso = new LassoSelectTool({renderers: [], continuous: false} as any)
+      fig.add_tools(lasso, new BoxSelectTool({renderers: [], continuous: false} as any), new TapTool({renderers: selectable}))
+      fig.on_event(SelectionGeometry, (e: any) => {
+        if (!e.final || !this.view) return
+        const op = mods.alt ? "remove" : mods.ctrl ? "toggle" : mods.shift ? "add" : "replace"
+        for (const [id, r] of this.renderers) {
+          if (!r.__selectable) continue
+          const rv = this.view.renderer_views?.get(r)
+          const hit = rv?.hit_test(e.geometry)
+          this.handlers.onSelect?.(id, hit ? Array.from(hit.indices as number[]) : [], op)
+        }
+      })
+      fig.toolbar.active_drag = lasso // lasso is the main selection gesture; pan is one click away
+      fig.toolbar.active_scroll = tools[1]
     }
     for (const [r, tips] of hoverable) fig.add_tools(new HoverTool({renderers: [r], tooltips: tips}))
     for (const m of scene.marks ?? []) {

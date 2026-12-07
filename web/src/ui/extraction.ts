@@ -3,7 +3,7 @@
 // cumulative distribution of the values. All linked, in every direction.
 
 import {Plot, type Scene, type Glyph} from "../graphs/adapter.ts"
-import {buildBox, buildCdf, sceneKey} from "../graphs/build.ts"
+import {buildBox, buildCdf, quantiles, sceneKey} from "../graphs/build.ts"
 import {attr, bump, curveArrays, curveLabel, data, ensureArrays, filterIds, fmt, selection, setSelection, visibleIds} from "../data.ts"
 import {store, newId, type ExtractionWin, type GraphWin} from "../store.ts"
 import {api} from "../api.ts"
@@ -250,7 +250,25 @@ export class ExtractionView implements WinView {
     return out
   }
 
+  /** Report table: statistics per lot and group, not every row (the rows stay in the workspace). */
   tableRows() {
+    const w = this.win!
+    const groups = new Map<string, {vals: number[]; failed: number}>()
+    for (const r of this.rows) {
+      if (store.doc.excluded[r.id]) continue
+      const k = `${attr(r.id, "lot")} · ${w.groupBy ? `${w.groupBy} ${attr(r.id, w.groupBy)}` : "all"}`
+      const g = groups.get(k) ?? {vals: [], failed: 0}
+      if (typeof r.value === "number" && Number.isFinite(r.value)) g.vals.push(r.value); else g.failed++
+      groups.set(k, g)
+    }
+    const rows = [...groups.entries()].sort((a, b) => a[0].localeCompare(b[0], undefined, {numeric: true})).map(([k, g]) => {
+      const q = quantiles(g.vals)
+      return [k, q.N, q.mean, q.median, q.sigma, q.min, q.max, g.failed]
+    })
+    return {title: `Extraction ${w.recipe} (${RECIPES[w.recipe]?.unit ?? ""}) — statistics`, columns: ["group", "N", "mean", "median", "σ", "min", "max", "failed"], rows}
+  }
+
+  allRows() {
     const w = this.win!
     return {title: `Extraction ${w.recipe} (${RECIPES[w.recipe]?.unit ?? ""})`, columns: ["lot", "wafer", "die", "device", "release", "value", "how", "reason"],
       rows: this.rows.map(r => { const a = data.metas.get(r.id)?.attrs ?? {}; return [a.lot, a.wafer, a.die, a.device, a.release, r.value, r.kind, r.reason ?? ""] })}

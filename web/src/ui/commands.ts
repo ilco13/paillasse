@@ -5,7 +5,7 @@ import {api, jobs} from "../api.ts"
 import {data, filterIds, selection, visibleIds, clearSelection} from "../data.ts"
 import {smartDefaults} from "../graphs/build.ts"
 import {defineCommand, registry, store, type GraphWin, type ExtractionWin, type TddbWin} from "../store.ts"
-import {app, emit, fitToScreen, setTheme, tile, toggleFixed} from "./app.ts"
+import {app, cascade, dockWindow, emit, fitToScreen, floatWindow, mdi, moveFixed, setMdi, setTheme, tile, toggleFixed} from "./app.ts"
 import {openDataSelector} from "./dataselector.ts"
 import {confirmDialog, dialog, dialogOpen, download, h, notifications, notifyListeners, promptDialog, toast} from "./dom.ts"
 import {newExtractionWin, RECIPES} from "./extraction.ts"
@@ -113,7 +113,11 @@ export function registerUiCommands(openWs: OpenFn, closeWs: () => Promise<void>,
     store.dispatch("window.set", {id: a.id, patch})
   }})
   // Window
-  C({name: "window.tile", label: "Tile windows", menu: "Window", run: () => tile()})
+  C({name: "window.mdi", label: "Floating windows (MDI mode) on/off", menu: "Window", run: () => { setMdi(!mdi.on); toast(mdi.on ? "MDI mode: windows float over the desktop" : "Docked mode: windows are tiled") }})
+  C({name: "window.cascade", label: "Cascade windows (floating)", menu: "Window", run: () => cascade()})
+  C({name: "window.tile", label: "Tile windows (docked)", menu: "Window", run: () => { for (const id of store.doc.order) dockWindow(id, false); tile() }})
+  C({name: "window.float", label: "Float the active window", menu: "Window", enabled: () => !!activeWin(), run: () => floatWindow(app.activeWin)})
+  C({name: "window.dock", label: "Dock the active window", menu: "Window", enabled: () => !!activeWin(), run: () => dockWindow(app.activeWin)})
   C({name: "window.fit", label: "Fit to screen", menu: "Window", run: () => fitToScreen()})
   C({name: "window.close_active", label: "Close window", menu: "Window", key: "Ctrl+W", enabled: () => !!activeWin() && canEdit(),
     run: () => store.dispatch("window.close", {id: app.activeWin})})
@@ -125,6 +129,8 @@ export function registerUiCommands(openWs: OpenFn, closeWs: () => Promise<void>,
   // View
   C({name: "view.sidebar", label: "Show/hide side bar", menu: "View", key: "Ctrl+B", run: () => toggleFixed("sidebar")})
   C({name: "view.inspector", label: "Show/hide inspector", menu: "View", key: "Ctrl+J", run: () => toggleFixed("inspector")})
+  C({name: "view.sidebar_side", label: "Move side bar to the other side", menu: "View", run: () => moveFixed("sidebar")})
+  C({name: "view.inspector_side", label: "Move inspector to the other side", menu: "View", run: () => moveFixed("inspector")})
   C({name: "view.theme", label: "Dark / light theme", menu: "View", run: () => setTheme(!app.dark)})
   C({name: "view.palette", label: "Command palette…", menu: "View", key: "Ctrl+K", run: () => palette()})
   C({name: "view.notifications", label: "Notifications…", menu: "View", run: () => notificationsDialog()})

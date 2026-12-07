@@ -7,7 +7,7 @@ import {addMetas, data, ensureArrays, resetData, selection, visibleIds} from "./
 import {emptyDoc, store} from "./store.ts"
 import {addFixedPanels, app, emit, initDesktop, restoreLayout, setTheme, syncPanels} from "./ui/app.ts"
 import {buildMenubar, buildStatusbar, buildToolbar, installShortcuts, registerUiCommands} from "./ui/commands.ts"
-import {confirmDialog, notifyListeners, reportClientError, toast} from "./ui/dom.ts"
+import {confirmDialog, h, notifyListeners, reportClientError, toast} from "./ui/dom.ts"
 import {ExtractionView, loadRecipes} from "./ui/extraction.ts"
 import {GraphView} from "./ui/graphview.ts"
 import {inspectorView} from "./ui/inspector.ts"
@@ -31,6 +31,7 @@ let sidebar: ReturnType<typeof sidebarView> | null = null
 app.fixed = {
   sidebar: () => (sidebar = sidebarView()),
   inspector: () => inspectorView(),
+  desk: () => ({element: h("div", {class: "pane desk"}), update() {}}),
 }
 
 async function openWorkspace(owner: string, name: string, readonly: boolean, session?: string) {

@@ -63,6 +63,23 @@ export function initDesktop(el: HTMLElement) {
       return {element: view.element, init() { requestAnimationFrame(() => view.update()) }, dispose() { view.dispose(); app.views.delete(opts.id) }} as IContentRenderer
     },
     floatingGroupBounds: "boundedWithinViewport",
+    // window buttons on every tab bar: float/dock (MDI) and maximise
+    createRightHeaderActionComponent: group => {
+      const el = h("div", {class: "win-actions"})
+      const render = () => {
+        el.innerHTML = ""
+        if (group.panels.some(p => app.fixed[p.id])) {
+          el.append(h("button", {title: "Move to the other side", "aria-label": "move side bar", onclick: () => moveFixed(group.panels[0].id as any)}, "⇄"))
+          return
+        }
+        const floating = group.api.location.type === "floating"
+        el.append(
+          h("button", {title: floating ? "Dock this window" : "Float this window (MDI)", "aria-label": floating ? "dock" : "float",
+            onclick: () => { const p = group.activePanel; if (p) floating ? dockWindow(p.id) : floatWindow(p.id) }}, floating ? "⊟" : "⧉"),
+          floating ? "" : h("button", {title: "Maximise / restore", "aria-label": "maximise", onclick: () => group.api.isMaximized() ? group.api.exitMaximized() : group.api.maximize()}, "□"))
+      }
+      return {element: el, init: () => { render(); group.api.onDidLocationChange(render) }, dispose() {}} as any
+    },
   })
   app.dv = dv
   dv.onDidActivePanelChange(e => {
@@ -103,6 +120,88 @@ export function syncPanels() {
   for (const v of app.views.values()) v.update()
 }
 
+/** MDI mode: new windows open as floating windows, cascaded over the desktop. */
+export const mdi = {on: localStorage.getItem("paillasse:mdi") === "1", n: 0}
+
+export function setMdi(on: boolean) {
+  mdi.on = on
+  localStorage.setItem("paillasse:mdi", on ? "1" : "")
+  if (on) cascade(); else for (const id of store.doc.order) dockWindow(id, false)
+  saveLayout()
+}
+
+function cascadeBox(i: number) {
+  const el = document.getElementById("desktop")!
+  const W = el.clientWidth, H = el.clientHeight
+  const width = Math.min(760, Math.max(360, W * 0.5)), height = Math.min(520, Math.max(260, H * 0.6))
+  const step = 32, k = i % Math.max(1, Math.floor((H - height) / step))
+  return {x: 350 + k * step, y: 20 + k * step, width: Math.min(width, W - 360 - k * step), height}
+}
+
+/** The empty desktop behind floating windows, so the side panels keep their width. */
+function ensureDesk() {
+  const dv = app.dv!
+  const gridWins = dv.groups.some(g => g.api.location.type === "grid" && g.panels.some(p => !app.fixed[p.id]))
+  const desk = dv.getPanel("desk")
+  if (!gridWins && !desk) {
+    syncing = true
+    try {
+      const ref = dv.getPanel("sidebar")
+      const np = dv.addPanel({id: "desk", component: "desk", title: "Desktop", position: ref ? {referencePanel: "sidebar", direction: "right"} as any : undefined})
+      ;(np.group as any).header.hidden = true
+      dv.getPanel("sidebar")?.group.api.setSize({width: 330})
+      dv.getPanel("inspector")?.group.api.setSize({width: 270})
+    } finally { syncing = false }
+  } else if (gridWins && desk) {
+    syncing = true
+    try { dv.removePanel(desk) } finally { syncing = false }
+  }
+}
+
+export function floatWindow(id: string, save = true) {
+  const dv = app.dv!, p = dv.getPanel(id)
+  if (!p || p.group.api.location.type === "floating") return
+  dv.addFloatingGroup(p, cascadeBox(mdi.n++))
+  ensureDesk()
+  if (save) saveLayout()
+}
+
+export function dockWindow(id: string, save = true) {
+  const dv = app.dv!, p = dv.getPanel(id)
+  if (!p || p.group.api.location.type !== "floating") return
+  const target = dv.groups.find(g => g.api.location.type === "grid" && !g.panels.some(x => app.fixed[x.id]))
+  const desk = dv.getPanel("desk")
+  if (target) p.api.moveTo({group: target, position: "center"})
+  else if (desk) p.api.moveTo({group: desk.group, position: "center"})
+  else {
+    const side = dv.getPanel("sidebar")?.group
+    if (side) p.api.moveTo({group: side, position: "right"})
+  }
+  if (desk && dv.getPanel("desk")) { (desk.group as any).header.hidden = false; ensureDesk() }
+  if (save) saveLayout()
+}
+
+export function cascade() {
+  mdi.n = 0
+  for (const id of store.doc.order) { dockWindow(id, false); floatWindow(id, false) }
+  saveLayout()
+}
+
+/** Move the side bar or the inspector to the other edge of the desktop. */
+export function moveFixed(id: "sidebar" | "inspector") {
+  const dv = app.dv!, p = dv.getPanel(id)
+  if (!p) return
+  const left = p.group.element.getBoundingClientRect().left < innerWidth / 2
+  syncing = true
+  try {
+    dv.removePanel(p)
+    const np = dv.addPanel({id, component: id, title: p.title ?? id, position: {direction: left ? "right" : "left"} as any} as any)
+    np.group.api.setSize({width: id === "sidebar" ? 330 : 270})
+  } finally { syncing = false }
+  localStorage.setItem(`paillasse:side:${id}`, left ? "right" : "left")
+  saveLayout()
+}
+
 function addWinPanel(w: Win) {
   const dv = app.dv!
   const graphs = dv.panels.filter(p => !app.fixed[p.id])
@@ -111,6 +210,7 @@ function addWinPanel(w: Win) {
     : dv.getPanel("sidebar") ? {referencePanel: "sidebar", direction: "right"} as any : undefined
   dv.addPanel({id: w.id, component: w.kind, title: w.title, position})
   app.activeWin = w.id
+  if (mdi.on && !app.restoringLayout) floatWindow(w.id, false)
   // the first window takes the space: side panels keep their width
   if (!graphs.length) {
     dv.getPanel("sidebar")?.group.api.setSize({width: 330})
@@ -121,11 +221,11 @@ function addWinPanel(w: Win) {
 export function addFixedPanels(sidebar: boolean, inspector: boolean) {
   const dv = app.dv!
   if (sidebar && !dv.getPanel("sidebar")) {
-    const p = dv.addPanel({id: "sidebar", component: "sidebar", title: "Data · Settings", position: {direction: "left"} as any, initialWidth: 330} as any)
+    const p = dv.addPanel({id: "sidebar", component: "sidebar", title: "Data · Settings", position: {direction: localStorage.getItem("paillasse:side:sidebar") || "left"} as any, initialWidth: 330} as any)
     p.group.api.setSize({width: 330})
   }
   if (inspector && !dv.getPanel("inspector")) {
-    const p = dv.addPanel({id: "inspector", component: "inspector", title: "Inspector", position: {direction: "right"} as any, initialWidth: 270} as any)
+    const p = dv.addPanel({id: "inspector", component: "inspector", title: "Inspector", position: {direction: localStorage.getItem("paillasse:side:inspector") || "right"} as any, initialWidth: 270} as any)
     p.group.api.setSize({width: 270})
   }
 }
