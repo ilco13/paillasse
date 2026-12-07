@@ -106,7 +106,7 @@ export function registerUiCommands(openWs: OpenFn, closeWs: () => Promise<void>,
     const patch: Partial<GraphWin> = {type: a.type}
     if ((a.type === "box" || a.type === "cdf" || a.type === "wafer") && w.type === "xy") {
       const extr = Object.keys(data.extractedUnits)[0]
-      patch.y = extr ? `⟨${extr}⟩` : `${w.y}[max]`
+      patch.y = extr ? extr : `${w.y}[max]`
       patch.groupBy = a.type === "wafer" ? "" : w.groupBy || "wafer"
     }
     if (a.type === "xy" && w.type !== "xy") Object.assign(patch, smartDefaults(store.doc.windows[a.id] ? visibleIds() : []), {title: w.title})

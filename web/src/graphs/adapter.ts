@@ -61,7 +61,11 @@ function colours(t: Theme) {
 
 function propsFor(p: Record<string, any> | undefined) {
   const out: Record<string, any> = {}
-  for (const [k, v] of Object.entries(p ?? {})) out[k] = typeof v === "string" && v.startsWith("@") ? {field: v.slice(1)} : v
+  for (const [k, v] of Object.entries(p ?? {})) {
+    if (typeof v === "string" && v.startsWith("@")) out[k] = {field: v.slice(1)}
+    else if (k === "line_dash" && Array.isArray(v)) out[k] = {value: v} // one dash pattern, not one value per line
+    else out[k] = v
+  }
   return out
 }
 
@@ -83,7 +87,7 @@ export class Plot {
     this.el = el
     this.handlers = handlers
     this.theme = theme
-    this.ro = new ResizeObserver(() => { try { this.view?.invalidate_layout?.() } catch { /* view gone */ } })
+    this.ro = new ResizeObserver(() => { try { if (this.el.clientWidth > 20 && this.el.clientHeight > 20) { this.view?.resize_layout?.() ?? this.view?.invalidate_layout?.() } } catch { /* view gone */ } })
     this.ro.observe(el)
     // modifier semantics of the spec: Shift adds, Ctrl toggles, Alt removes. Bokeh merges with its
     // own modes (Shift append, Ctrl intersect), so before each gesture its selection is primed so
@@ -237,6 +241,8 @@ export class Plot {
     fig.on_event(MouseLeave, () => this.handlers.onMove?.(null, null, null))
     this.fig = fig
     this.key = scene.key
+    // dockview attaches panel content before it has a size: a canvas created then stays tiny
+    await waitForSize(this.el)
     this.view = await show(fig, this.el)
   }
 
@@ -265,4 +271,13 @@ export class Plot {
     this.el.innerHTML = ""
     if (full) this.ro.disconnect()
   }
+}
+
+function waitForSize(el: HTMLElement): Promise<void> {
+  if (el.isConnected && el.clientWidth > 50 && el.clientHeight > 50) return Promise.resolve()
+  return new Promise(resolve => {
+    const ro = new ResizeObserver(() => { if (el.isConnected && el.clientWidth > 50 && el.clientHeight > 50) { ro.disconnect(); resolve() } })
+    ro.observe(el)
+    setTimeout(() => { ro.disconnect(); resolve() }, 5000)
+  })
 }

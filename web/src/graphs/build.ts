@@ -589,8 +589,19 @@ export function smartDefaults(ids: string[], type?: GraphWin["type"]): Partial<G
   if (sec && varies(sec) > 1) { out.colourBy = sec; out.lineBy = "" }
   else out.colourBy = ["wafer", "lot", "V_stress", "L", "die"].find(k => varies(k) > 1) ?? ""
   if (sec && varies(sec) > 1 && out.colourBy !== sec) out.lineBy = sec
+  // box plot, distribution and wafer map need one value per curve: an extracted value when there
+  // is one, else the maximum of the measured quantity
+  if (out.type !== "xy" && m0) {
+    const extr = Object.keys(data.extractedUnits).find(k => ids.some(id => data.extracted.get(id)?.[k] !== undefined))
+    out.y = extr ?? `${m0.y}[max]`
+    out.ylog = false; out.xlog = false
+    out.groupBy = out.type === "wafer" ? "" : "wafer"
+    out.colourBy = out.type === "wafer" ? "" : "lot"
+    out.lineBy = ""
+  }
   const units = new Set(metas.map(m => m.units[m.y]))
   out.title = main ? `${main}` : "Graph"
+  if (out.type && out.type !== "xy") out.title += ` · ${out.type === "cdf" ? "distribution" : out.type === "box" ? "box plot" : "wafer map"} of ${out.y}`
   if (meas.size > 1 || units.size > 1) out.title += " (mixed measurements)"
   return out
 }

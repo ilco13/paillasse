@@ -61,6 +61,7 @@ async function openWorkspace(owner: string, name: string, readonly: boolean, ses
   store.restore({doc: st.doc ?? emptyDoc(), undo: st.undo ?? [], redo: st.redo ?? []})
   app.sync!.readonly = r.readonly
   app.sync!.restore(r.last_seq)
+  app.sync!.flush()
   syncPanels()
   if (!restoreLayout(st.layout ?? null)) syncPanels()
   if (r.changed_sources?.length) {

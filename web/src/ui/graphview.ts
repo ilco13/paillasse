@@ -71,7 +71,11 @@ export class GraphView implements WinView {
     try { b = build(w, app.dark) } catch (e) { this.head.textContent = `Error: ${(e as Error).message}`; return }
     // fetch arrays the graph needs, then rebuild
     const missing = b.ids.filter(id => !data.arrays.has(id))
-    if (missing.length) { ensureArrays(missing).then(() => this.update()); }
+    if (missing.length) {
+      ensureArrays(missing).then(() => this.update())
+      // nothing to draw yet: wait for the arrays rather than draw empty axes
+      if (missing.length === b.ids.length) { this.renderHead(w, b); return }
+    }
     this.built = b
     this.renderHead(w, b)
     while (this.plots.length < b.scenes.length) {

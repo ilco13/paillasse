@@ -71,7 +71,7 @@ export function initDesktop(el: HTMLElement) {
   })
   dv.onDidRemovePanel(p => {
     // closing a window from its tab is a command (undoable); undo reopens it
-    if (store.doc.windows[p.id] && !syncing) store.dispatch("window.close", {id: p.id})
+    if (store.doc.windows[p.id] && !syncing && !app.restoringLayout) store.dispatch("window.close", {id: p.id})
   })
   dv.onDidLayoutChange(() => {
     if (app.restoringLayout || syncing) return
@@ -111,6 +111,11 @@ function addWinPanel(w: Win) {
     : dv.getPanel("sidebar") ? {referencePanel: "sidebar", direction: "right"} as any : undefined
   dv.addPanel({id: w.id, component: w.kind, title: w.title, position})
   app.activeWin = w.id
+  // the first window takes the space: side panels keep their width
+  if (!graphs.length) {
+    dv.getPanel("sidebar")?.group.api.setSize({width: 330})
+    dv.getPanel("inspector")?.group.api.setSize({width: 270})
+  }
 }
 
 export function addFixedPanels(sidebar: boolean, inspector: boolean) {

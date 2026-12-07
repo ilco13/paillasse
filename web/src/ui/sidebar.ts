@@ -110,7 +110,7 @@ function dataTab() {
     const det = h("details", {class: "facet", open: m.size <= 8 || used.has(k)}, h("summary", {}, `${k} `, h("span", {class: "muted"}, `(${m.size})`)))
     const v = h("div", {class: "vals"})
     for (const [val, n] of vals) v.append(h("span", {class: `chip ${sel.has(val) ? "on" : ""}`, role: "checkbox", "aria-checked": String(sel.has(val)), "data-facet": k, "data-value": val,
-      onclick: () => toggleFacet(k, val)}, val, h("span", {class: "n"}, String(n))))
+      onclick: () => toggleFacet(k, val)}, /^-?\d+(\.\d+)?$/.test(val) && Math.abs(Number(val)) >= 1e6 ? Number(val).toExponential() : val, h("span", {class: "n"}, String(n))))
     det.append(v)
     box.append(det)
   }
