@@ -1,8 +1,9 @@
 // Left side bar: Data (the data browser), Settings (the active window), Layers, Workflow.
 
-import {attr, curveLabel, data, filterIds, selection, visibleIds, fmt} from "../data.ts"
+import {recorder} from "../workflows/engine.ts"
+import {attr, curveLabel, data, effAttrs, filterIds, selection, visibleIds, fmt} from "../data.ts"
 import {safeFilter} from "../lang/filter.ts"
-import {store, newId, type GraphWin, type ExtractionWin, type TddbWin} from "../store.ts"
+import {store, newId, type GraphWin, type ExtractionWin, type LifeWin, type TddbWin} from "../store.ts"
 import {app, emit} from "./app.ts"
 import {h, promptDialog} from "./dom.ts"
 import {field} from "./fields.ts"
@@ -88,7 +89,7 @@ function dataTab() {
   const fields = new Map<string, Map<string, number>>()
   const skip = new Set(["source_file", "date", "die", "die_x", "die_y", "secondary", "converted_units", "comment"])
   for (const id of all) {
-    const a = data.metas.get(id)!.attrs
+    const a = effAttrs(id)
     for (const [k, v] of Object.entries(a)) {
       if (skip.has(k)) continue
       const m = fields.get(k) ?? new Map()
@@ -220,6 +221,12 @@ function settingsTab() {
     box.append(h("b", {}, t.title))
     box.append(field({label: "Selection", kind: "filter", value: t.selection, ids: () => visibleIds(), apply: v => set({selection: v})}))
     box.append(h("p", {class: "muted"}, "Model options are in the window's toolbar. Every default follows JEDEC; anything else is labelled \"not per JEDEC\" in the checks."))
+  } else if (w.kind === "em" || w.kind === "degradation" || w.kind === "nvm") {
+    const t = w as LifeWin
+    box.append(h("b", {}, t.title))
+    box.append(field({label: "Selection", kind: "filter", value: t.selection, ids: () => visibleIds(), apply: v => set({selection: v})}))
+    box.append(h("p", {class: "muted"}, "Model options are in the window's own bar. The JEDEC preset restores the defaults; a changed default is labelled \"not per JEDEC\" in the checks. Overridden detections: ",
+      String(Object.keys(t.overrides).length), "."))
   }
   return box
 }
@@ -250,15 +257,25 @@ function layersTab() {
 
 function workflowTab() {
   const box = h("div", {})
-  box.append(h("p", {class: "muted"}, "Workflows, the script console and live runs come at milestone 6 of the spec. Every action is already a command, recorded below; \"Save session as workflow\" will turn this log into a workflow."))
+  const rec = recorder.on
+  box.append(h("div", {class: "row"},
+    h("button", {class: rec ? "primary" : "", "data-action": "record", onclick: () => store.exec("workflow.record")}, rec ? `■ Stop recording (${recorder.steps.length})` : "● Record"),
+    h("button", {onclick: () => store.exec("workflow.library")}, "Library…"),
+    h("button", {onclick: () => store.exec("workflow.console")}, "Script console")))
+  if (rec) box.append(h("p", {class: "muted"}, `Recording since ${recorder.started.slice(11, 19)}: ${recorder.steps.length} step(s). Undone steps are dropped.`))
+  const runs = [...(store.doc.runs ?? [])].reverse().slice(0, 8)
+  box.append(h("div", {class: "section"}, "Runs in this workspace"))
+  if (!runs.length) box.append(h("p", {class: "muted"}, "None yet."))
+  for (const r of runs) box.append(h("div", {class: r.steps.some(s => s.status === "failed") ? "warn-text" : ""}, `${r.at.slice(5, 16).replace("T", " ")} ${(r as any).title ?? r.workflow} v${r.version}`))
+  if (runs.length) box.append(h("button", {onclick: () => store.exec("workflow.runs")}, "Reports and reruns…"))
   box.append(h("div", {class: "section"}, "Session commands"))
   const list = h("div", {style: {fontFamily: "var(--mono)", fontSize: "11px"}})
   for (const c of commandLog.slice(-60).reverse()) list.append(h("div", {}, `${c.at.slice(11, 19)} ${c.name}`))
-  box.append(list)
+  box.append(list, h("button", {onclick: () => store.exec("workflow.save_session")}, "Save session as workflow…"))
   return box
 }
 
-export const commandLog: {name: string; at: string}[] = []
+export const commandLog: {name: string; at: string; args?: any}[] = []
 
 export function selectionSummary(): string {
   const n = selection.curves.size

@@ -30,7 +30,7 @@ build-backend = "setuptools.build_meta"
 where = ["server"]
 
 [tool.setuptools.package-data]
-paillasse = ["defaults/*.json", "defaults/*.toml"]
+paillasse = ["defaults/*.json", "defaults/*.toml", "workflows/*.json", "workflows/reference/*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

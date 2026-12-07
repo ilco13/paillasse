@@ -4,7 +4,7 @@
 import {api, jobs} from "../api.ts"
 import {data, filterIds, selection, visibleIds, clearSelection} from "../data.ts"
 import {smartDefaults} from "../graphs/build.ts"
-import {defineCommand, registry, store, type GraphWin, type ExtractionWin, type TddbWin} from "../store.ts"
+import {defineCommand, registry, store, type GraphWin, type Win} from "../store.ts"
 import {app, cascade, dockWindow, emit, fitToScreen, floatWindow, mdi, moveFixed, setMdi, setTheme, tile, toggleFixed} from "./app.ts"
 import {openDataSelector} from "./dataselector.ts"
 import {confirmDialog, dialog, dialogOpen, download, h, notifications, notifyListeners, promptDialog, toast} from "./dom.ts"
@@ -13,6 +13,12 @@ import {newGraphWin} from "./graphview.ts"
 import {copyValues, deleteSelection, excludeSelection, invertSelection, keepOnly, restoreSelection, selectAll} from "./selection.ts"
 import {browser} from "./sidebar.ts"
 import {newTddbWin, TddbView} from "./tddb.ts"
+import {LifeView, loadProfiles, newDegradationWin, newLifeWin} from "./reliability.ts"
+import {contextPage, openHelp} from "../help/help.ts"
+import {openDatabase, setAttributeOnSelection} from "./database.ts"
+import {buildWindow, recorder} from "../workflows/engine.ts"
+import {editorDialog, libraryDialog, openConsole, runsDialog, saveSessionAsWorkflow, toggleRecording} from "./workflows.ts"
+import type {DbLevel} from "../store.ts"
 import {findAnalyses, workspaceDialog, wsMetaSet, type OpenFn} from "./workspaces.ts"
 import {ExtractionView} from "./extraction.ts"
 
@@ -26,7 +32,7 @@ function among(): string[] {
   return v?.ids?.length ? v.ids : v?.built?.ids ?? visibleIds()
 }
 
-export function openWindow(win: GraphWin | ExtractionWin | TddbWin) {
+export function openWindow(win: Win) {
   store.dispatch("window.open", {win})
   app.activeWin = win.id
 }
@@ -77,6 +83,9 @@ export function registerUiCommands(openWs: OpenFn, closeWs: () => Promise<void>,
   }})
   C({name: "selection.copy", label: "Copy values", key: "Ctrl+C", run: () => copyValues()})
   // Analysis
+  // Edit (undo and redo are in the title bar)
+  C({name: "db.edit", label: "Edit database…", menu: "Edit", enabled: canEdit, run: (a?: {level?: DbLevel}) => openDatabase(a?.level)})
+  C({name: "db.set_attribute", label: "Set attribute on the selected curves…", menu: "Edit", enabled: canEdit, run: () => setAttributeOnSelection()})
   C({name: "analysis.clean", label: "Check cleaning flags…", menu: "Analysis", enabled: canEdit, run: () => cleaningDialog()})
   for (const r of ["Vt_maxgm", "Vt_cc", "SS", "Ion", "VBD"]) {
     C({name: `analysis.extract.${r}`, label: `Extract ${r}`, menu: "Analysis", enabled: canEdit, run: () => {
@@ -84,7 +93,16 @@ export function registerUiCommands(openWs: OpenFn, closeWs: () => Promise<void>,
       openWindow(newExtractionWin(r, sel))
     }})
   }
-  C({name: "analysis.tddb", label: "TDDB analysis (CVS)", menu: "Analysis", enabled: canEdit, run: () => openWindow(newTddbWin(browser.text))})
+  C({name: "analysis.tddb", label: "TDDB — constant voltage (CVS)", menu: "Analysis", enabled: canEdit, run: () => openWindow(newTddbWin(browser.text))})
+  C({name: "analysis.tddb_ccs", label: "TDDB — constant current (CCS, Qbd)", menu: "Analysis", enabled: canEdit,
+    run: () => openWindow({...newTddbWin(browser.text || "meas=V(t)"), title: "TDDB analysis (CCS)"})})
+  C({name: "analysis.tddb_ramp", label: "TDDB — voltage ramps (VBD)", menu: "Analysis", enabled: canEdit,
+    run: () => openWindow({...newTddbWin(browser.text || "meas=\"I(V) ramp\""), title: "Breakdown voltage (ramps)"})})
+  C({name: "analysis.em", label: "EM — failure times, Black's law", menu: "Analysis", enabled: canEdit, run: () => openWindow(newLifeWin("em", browser.text))})
+  for (const [k, label] of [["HCI_NMOS", "HCI NMOS (JESD28)"], ["HCI_PMOS", "HCI PMOS (JESD60)"], ["NBTI", "NBTI (JESD241)"], ["PBTI", "PBTI (JESD241)"], ["custom", "Custom drift"]])
+    C({name: `analysis.degradation.${k}`, label: `Degradation — ${label}`, menu: "Analysis", enabled: canEdit,
+      run: async () => { await loadProfiles(); openWindow(newDegradationWin(browser.text, k)) }})
+  C({name: "analysis.nvm", label: "NVM — endurance and retention", menu: "Analysis", enabled: canEdit, run: () => openWindow(newLifeWin("nvm", browser.text))})
   // Graph
   C({name: "graph.plot_selection", label: "Plot the search", key: "Enter", enabled: canEdit, run: () => plotSelection()})
   // XY is the side bar's Plot button; the menu offers the other graph types
@@ -139,9 +157,23 @@ export function registerUiCommands(openWs: OpenFn, closeWs: () => Promise<void>,
     sidebar()?.show?.("Data"); setTimeout(() => (document.getElementById("browser-search") as HTMLInputElement | null)?.focus(), 30)
   }})
   // Workflow
+  C({name: "workflow.library", label: "Library…", menu: "Workflow", run: () => libraryDialog("all")})
+  C({name: "workflow.run", label: "Run a workflow…", menu: "Workflow", enabled: canEdit, run: () => libraryDialog("run")})
+  C({name: "workflow.record", label: "Record / stop recording", menu: "Workflow", enabled: () => recorder.on || canEdit(), run: () => toggleRecording()})
+  C({name: "workflow.save_session", label: "Save session as workflow…", menu: "Workflow", enabled: needWs, run: () => saveSessionAsWorkflow()})
+  C({name: "workflow.editor", label: "Workflow editor…", menu: "Workflow", run: () => libraryDialog("edit")})
+  C({name: "workflow.new", label: "New workflow", run: () => editorDialog({schema: "paillasse-workflow/1", name: "my-workflow", title: "My workflow", version: 1, inputs: [], params: [], steps: [{id: "s1", script: ""}]}, null)})
+  C({name: "workflow.console", label: "Script console", menu: "Workflow", key: "Ctrl+Shift+E", run: () => openConsole()})
+  C({name: "workflow.runs", label: "Runs and reports (live and recent)…", menu: "Workflow", enabled: needWs, run: () => runsDialog()})
   C({name: "workflow.log", label: "Show session commands", menu: "Workflow", run: () => sidebar()?.show?.("Workflow")})
+  // opens a window from a short description: used by workflows and scripts
+  C({name: "window.new", label: "Open a window (by description)", enabled: canEdit, run: (a: any) => { const w = buildWindow(a); openWindow(w); return w.id }})
   // Help
-  C({name: "help.shortcuts", label: "Keyboard shortcuts", menu: "Help", key: "F1", run: () => shortcutsDialog()})
+  C({name: "help.manual", label: "Manual (help on the active window)", menu: "Help", key: "F1", run: () => openHelp(contextPage())})
+  C({name: "help.getting_started", label: "Getting started", menu: "Help", run: () => openHelp("getting-started")})
+  C({name: "help.standards", label: "Standards pages (one per mechanism)", menu: "Help", run: () => openHelp("standards")})
+  C({name: "help.examples", label: "Examples and demos", menu: "Help", run: () => openHelp("examples")})
+  C({name: "help.shortcuts", label: "Keyboard shortcuts", menu: "Help", run: () => openHelp("shortcuts")})
   C({name: "help.about", label: "About Paillasse", menu: "Help", run: () => dialog("About", c => ({
     body: h("div", {}, h("p", {}, `Paillasse ${app.version} — standalone mockup.`), h("p", {class: "muted"},
       "Every IT component runs locally behind an interface: mock data provider, local files, SQLite results store, file wafer geometry, local identity proxy. JEDEC values are provisional until milestone 0b.")),
@@ -150,7 +182,7 @@ export function registerUiCommands(openWs: OpenFn, closeWs: () => Promise<void>,
 
 // ------------------------------------------------------------------ title bar
 
-const MENUS = ["File", "Analysis", "Graph", "Window", "View", "Workflow", "Help"]
+const MENUS = ["File", "Edit", "Analysis", "Graph", "Window", "View", "Workflow", "Help"]
 
 export function buildMenubar(el: HTMLElement) {
   el.innerHTML = ""
@@ -257,13 +289,6 @@ export function installShortcuts() {
   })
 }
 
-function shortcutsDialog() {
-  const t = h("table", {class: "grid"})
-  for (const c of registry.values()) if (c.key) t.append(h("tr", {}, h("td", {}, h("kbd", {}, c.key)), h("td", {}, `${c.menu ?? ""} › ${c.label}`)))
-  t.append(h("tr", {}, h("td", {}, "Shift / Ctrl / Alt + drag"), h("td", {}, "lasso/box: add / toggle / remove")))
-  dialog("Keyboard shortcuts", c => ({body: t, foot: [h("button", {onclick: () => c(null)}, "Close")]}))
-}
-
 function notificationsDialog() {
   const box = h("div", {style: {minWidth: "480px"}})
   for (const n of [...notifications].reverse()) { n.read = true; box.append(h("div", {class: n.level === "info" ? "" : "warn-text"}, `${n.at.slice(11, 19)} · ${n.text}`)) }
@@ -331,6 +356,7 @@ async function exportReport() {
     }
     if (v instanceof ExtractionView) tables.push(v.tableRows())
     if (v instanceof TddbView) { tables.push(...v.tables()); jedec = (v as any).res?.checks ?? jedec }
+    if (v instanceof LifeView) { tables.push(...v.tables()); jedec = [...jedec, ...v.checks()] }
   }
   const metas = visibleIds().map(id => data.metas.get(id)!).filter(Boolean)
   const uniq = (k: string) => [...new Set(metas.map(m => String(m.attrs[k])))].sort()

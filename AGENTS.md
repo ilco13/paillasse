@@ -13,5 +13,9 @@
   commands are undoable and synced to the workspace over the WebSocket.
 - Run before pushing: `.venv/bin/python -m pytest`, `cd web && npx tsc --noEmit && npm test`,
   `python e2e/run.py` (rebuild the web app first: `cd web && npm run build`).
+- Help: the manual is `web/src/help/pages/*.md`. Every command needs a `{{command:name}}` line on
+  some page and every link must resolve (`web/tests/help.test.ts`); update the pages with the code.
+- Workflows (`server/paillasse/workflows/`): the schema is `schema.json`; scripts run only through
+  `sandbox.py` (keep its checks and limits); reference workflows live in `workflows/reference/`.
 - Mock data is seeded: true values are in `hdf5/truth.json`; analysis tests compare against them.
 - Dependencies are pinned (`pyproject.toml`, `requirements*.lock`, `web/package-lock.json`).

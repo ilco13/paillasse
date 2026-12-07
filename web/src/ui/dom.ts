@@ -34,7 +34,10 @@ let openDialogs = 0
 export function dialogOpen() { return openDialogs > 0 }
 
 /** Modal dialog. Resolves with the value given to close(), or null on Escape/Cancel. */
-export function dialog<T = any>(title: string, build: (close: (v: T | null) => void) => {body: Node; foot?: Node[]; focus?: HTMLElement}, cls = ""): Promise<T | null> {
+/** Ask the app to open the manual on a page (help.ts listens; dom.ts stays free of imports). */
+export function showHelp(page: string) { window.dispatchEvent(new CustomEvent("paillasse:help", {detail: page})) }
+
+export function dialog<T = any>(title: string, build: (close: (v: T | null) => void) => {body: Node; foot?: Node[]; focus?: HTMLElement}, cls = "", help = ""): Promise<T | null> {
   return new Promise(resolve => {
     const overlay = document.getElementById("overlay")!
     const prevFocus = document.activeElement as HTMLElement | null
@@ -49,8 +52,9 @@ export function dialog<T = any>(title: string, build: (close: (v: T | null) => v
       resolve(v)
     }
     const {body, foot, focus} = build(close)
-    const box = h("div", {class: `dialog ${cls}`, role: "dialog", "aria-modal": "true", "aria-label": title},
-      h("h2", {}, title), h("div", {class: "body"}, body), foot ? h("div", {class: "foot"}, ...foot) : null)
+    const box = h("div", {class: `dialog ${cls}`, role: "dialog", "aria-modal": "true", "aria-label": title, "data-help": help || undefined},
+      h("h2", {}, title, help ? h("button", {class: "dlg-help", title: "Help on this dialog (F1)", "aria-label": "help", onclick: () => showHelp(help)}, "?") : null),
+      h("div", {class: "body"}, body), foot ? h("div", {class: "foot"}, ...foot) : null)
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape" && overlay.lastElementChild === box) { e.stopPropagation(); e.preventDefault(); close(null) }
     }

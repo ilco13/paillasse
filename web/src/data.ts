@@ -4,7 +4,7 @@
 import {fetchArrays} from "./api.ts"
 import {evaluate, parseExpr, unitOf, Missing, type EvalCtx, type Node, type Val} from "./lang/expr.ts"
 import {matches, safeFilter} from "./lang/filter.ts"
-import {store, type Doc} from "./store.ts"
+import {store, type DbLevel, type Doc} from "./store.ts"
 
 export interface CurveMeta {
   id: string; load_id: string; attrs: Record<string, any>; units: Record<string, string>
@@ -46,6 +46,58 @@ export function visibleIds(doc: Doc = store.doc): string[] {
 
 export function isExcluded(id: string, doc: Doc = store.doc) { return !!doc.excluded[id] }
 
+// ------------------------------------------------------------------ Edit database: manual attributes
+
+export const DB_LEVELS: DbLevel[] = ["maskset", "lot", "wafer", "die", "device", "testplan"]
+/** Most specific first: a value set on a device wins over its die, wafer, lot, test plan, maskset. */
+const PRECEDENCE: DbLevel[] = ["device", "die", "wafer", "lot", "testplan", "maskset"]
+
+/** The key of the item a curve belongs to, at one level of Edit database. */
+export function itemKey(a: Record<string, any>, level: DbLevel): string {
+  switch (level) {
+    case "maskset": return `${a.technology}/${a.maskset}`
+    case "lot": return `${a.maskset}/${a.lot}`
+    case "wafer": return `${a.lot}/W${a.wafer}`
+    case "die": return `${a.lot}/W${a.wafer}/${a.die}`
+    case "device": return `${a.lot}/W${a.wafer}/${a.die}/${a.device}`
+    case "testplan": return `${a.test_plan}/${a.release}`
+  }
+}
+
+/** Manual attributes of a curve (Edit database), merged over levels; empty when none. */
+export function manualAttrs(id: string, doc: Doc = store.doc): Record<string, any> {
+  const m = data.metas.get(id)
+  const vals = doc.db?.values
+  if (!m || !vals) return {}
+  let out: Record<string, any> | null = null
+  for (let i = PRECEDENCE.length - 1; i >= 0; i--) {
+    const lv = vals[PRECEDENCE[i]]
+    if (!lv) continue
+    const item = lv[itemKey(m.attrs, PRECEDENCE[i])]
+    if (item) out = {...(out ?? {}), ...item}
+  }
+  return out ?? {}
+}
+
+/** Source attributes with the manual ones on top: what graphs, filters, facets and analyses see. */
+export function effAttrs(id: string, doc: Doc = store.doc): Record<string, any> {
+  const m = data.metas.get(id)
+  if (!m) return {}
+  const man = manualAttrs(id, doc)
+  return Object.keys(man).length ? {...m.attrs, ...man} : m.attrs
+}
+
+/** Manual attributes of the given curves, to send with an analysis request. */
+export function attrOverrides(ids: string[], doc: Doc = store.doc): Record<string, Record<string, any>> {
+  const out: Record<string, Record<string, any>> = {}
+  if (!doc.db || !Object.keys(doc.db.values).length) return out
+  for (const id of ids) {
+    const m = manualAttrs(id, doc)
+    if (Object.keys(m).length) out[id] = m
+  }
+  return out
+}
+
 /** Attribute (or extracted value, or status field) of a curve. */
 export function attr(id: string, field: string, doc: Doc = store.doc): any {
   const m = data.metas.get(id)
@@ -64,11 +116,12 @@ export function attr(id: string, field: string, doc: Doc = store.doc): any {
   }
   const ex = data.extracted.get(id)
   if (ex && field in ex) return ex[field]
-  const v = m.attrs[field]
+  const a = effAttrs(id, doc)
+  const v = a[field]
   if (v !== undefined) return v
   // case-insensitive fallback
-  const k = Object.keys(m.attrs).find(k => k.toLowerCase() === field.toLowerCase())
-  return k ? m.attrs[k] : undefined
+  const k = Object.keys(a).find(k => k.toLowerCase() === field.toLowerCase())
+  return k ? a[k] : undefined
 }
 
 export function filterIds(ids: string[], src: string, doc: Doc = store.doc): string[] {
@@ -189,7 +242,7 @@ export function fieldsFor(ids: string[]): FieldInfo[] {
       const e = arrays.get(n) ?? {unit: m.units[n] ?? "", count: 0}
       e.count++; arrays.set(n, e)
     }
-    for (const [k, v] of Object.entries(m.attrs)) {
+    for (const [k, v] of Object.entries(effAttrs(id))) {
       const e = attrs.get(k) ?? {count: 0, nums: [], distinct: new Set()}
       e.count++
       if (typeof v === "number") e.nums.push(v)

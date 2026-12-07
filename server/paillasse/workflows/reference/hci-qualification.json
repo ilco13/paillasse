@@ -1,0 +1,143 @@
+{
+ "schema": "paillasse-workflow/1",
+ "name": "hci-qualification",
+ "title": "HCI qualification (JEDEC)",
+ "version": 1,
+ "author": "Paillasse",
+ "description": "Hot-carrier qualification per JESD28-A: degradation analysis with the HCI NMOS profile (master curve, Takeda acceleration), JEDEC preset, then a pass/fail table per lot against the mission.",
+ "tags": [
+  "reliability",
+  "HCI",
+  "JEDEC",
+  "reference"
+ ],
+ "inputs": [
+  {
+   "name": "stress",
+   "kind": "load",
+   "label": "HCI stress data (Idsat vs stress time)",
+   "needs": {
+    "meas": [
+     "Idsat(t)"
+    ],
+    "fields": [
+     "Vd_stress"
+    ]
+   },
+   "example": {
+    "technology": "T28LP",
+    "maskset": "M28A",
+    "wafers": [
+     {
+      "lot": "K2801",
+      "wafer": "1"
+     },
+     {
+      "lot": "K2802",
+      "wafer": "1"
+     },
+     {
+      "lot": "K2803",
+      "wafer": "1"
+     }
+    ],
+    "test_plans": [
+     {
+      "name": "HCI",
+      "releases": "latest"
+     }
+    ]
+   }
+  }
+ ],
+ "params": [
+  {
+   "name": "profile",
+   "type": "choice",
+   "label": "Profile",
+   "choices": [
+    "HCI_NMOS",
+    "HCI_PMOS"
+   ],
+   "default": "HCI_NMOS"
+  },
+  {
+   "name": "use_V",
+   "type": "number",
+   "label": "Use drain voltage",
+   "unit": "V",
+   "default": 1.0
+  },
+  {
+   "name": "use_T",
+   "type": "number",
+   "label": "Use temperature",
+   "unit": "°C",
+   "default": 25
+  },
+  {
+   "name": "mission_years",
+   "type": "number",
+   "label": "Mission",
+   "unit": "years",
+   "default": 10
+  },
+  {
+   "name": "criterion",
+   "type": "number",
+   "label": "Failure criterion (drift)",
+   "unit": "%",
+   "default": 10
+  }
+ ],
+ "steps": [
+  {
+   "id": "deg",
+   "label": "Degradation analysis (JEDEC preset)",
+   "cmd": "window.new",
+   "args": {
+    "kind": "degradation",
+    "profile": "${profile}",
+    "options": {
+     "use_V": "${use_V}",
+     "use_T": "${use_T}",
+     "mission_years": "${mission_years}",
+     "criterion": "${criterion}",
+     "method": "master",
+     "per_lot": true,
+     "level": 0.95
+    }
+   }
+  },
+  {
+   "id": "verdict",
+   "label": "Pass/fail per lot",
+   "script": "r = paillasse.analyse('degradation', profile=params['profile'], use_V=params['use_V'], use_T=params['use_T'], criterion=params['criterion'], mission_s=params['mission_years'] * 365.25 * 86400, method='master', per_lot=True, level=0.95)\nif r.get('error'):\n    raise RuntimeError(r['error'])\nmission = params['mission_years'] * 365.25 * 86400\nrows = []\nfor lot in r['lots']:\n    lo = (lot.get('t_use_ci') or [None, None])[0]\n    ok = lo is not None and lo >= mission\n    rows.append({'lot': lot['lot'], 'time to criterion (years)': round(lot['t_use_s'] / 31557600, 3) if lot.get('t_use_s') else None,\n                 'lower bound (years)': round(lo / 31557600, 3) if lo else None,\n                 'drift after mission (%)': round(lot['drift_at_mission'], 3) if lot.get('drift_at_mission') is not None else None,\n                 'extrapolated decades': round(lot.get('extrapolated_decades') or 0, 2),\n                 'verdict': ('PASS' if ok else 'FAIL') + (' (extrapolated, not per JEDEC)' if (lot.get('extrapolated_decades') or 0) > 2 else '')})\npaillasse.table('HCI verdict per lot', rows)\nwarn = [c for c in r.get('checks', []) if c.get('status') == 'warning']\nfor c in warn:\n    print('JEDEC:', c.get('text'))\npassed = rows and all(x['verdict'].startswith('PASS') for x in rows)\nclean = all(x['verdict'] == 'PASS' for x in rows)\npaillasse.result(('PASS' if passed else 'FAIL') + ('' if clean or not passed else ' — extrapolated beyond 2 decades: not per JEDEC'))\n"
+  }
+ ],
+ "adapt": [
+  {
+   "kind": "field_alias",
+   "field": "Vd_stress",
+   "alternatives": [
+    "Vds_stress",
+    "Vd"
+   ],
+   "note": "stress voltage under another name"
+  }
+ ],
+ "outputs": [
+  {
+   "kind": "window",
+   "step": "deg"
+  },
+  {
+   "kind": "table",
+   "step": "verdict"
+  },
+  {
+   "kind": "report",
+   "title": "HCI qualification"
+  }
+ ]
+}

@@ -82,6 +82,8 @@ export function selectionMenu(x: number, y: number, among: string[], extra: ({la
     "-",
     {label: "Hide", run: () => store.dispatch("curves.hide", {ids: selectedCurves(), hide: true}), disabled: !n},
     {label: "Tag…", run: async () => { const t = await promptDialog("Tag", "Tag name"); if (t) store.dispatch("curves.tag", {ids: selectedCurves(), tag: t}) }, disabled: !n},
+    {label: "Set attribute…", run: () => store.exec("db.set_attribute"), disabled: !n},
+    {label: "Show in the database", run: () => store.exec("db.edit", {level: "device"}), disabled: !n},
     {label: "Copy the values", run: copyValues, disabled: !n},
     {label: "Open in a new graph", run: () => store.exec("graph.new_from_selection"), disabled: !n},
     "-",

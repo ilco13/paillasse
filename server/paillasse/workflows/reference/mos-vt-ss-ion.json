@@ -1,0 +1,213 @@
+{
+ "schema": "paillasse-workflow/1",
+ "name": "mos-vt-ss-ion",
+ "title": "MOS Vt, SS, Ion per geometry",
+ "version": 1,
+ "author": "Paillasse",
+ "description": "Extracts Vt (constant current), the subthreshold swing and Ion from Id(Vg) curves, then plots each against the gate length per lot, and the Vt per wafer as a wafer map.",
+ "tags": [
+  "parametric",
+  "MOS",
+  "reference"
+ ],
+ "inputs": [
+  {
+   "name": "data",
+   "kind": "load",
+   "label": "MOS parametric data (Id–Vg, linear and saturation)",
+   "needs": {
+    "meas": [
+     "Id(Vg)"
+    ],
+    "fields": [
+     "L",
+     "W"
+    ]
+   },
+   "example": {
+    "technology": "T28LP",
+    "maskset": "M28A",
+    "wafers": [
+     {
+      "lot": "K2801",
+      "wafer": "1"
+     },
+     {
+      "lot": "K2801",
+      "wafer": "2"
+     },
+     {
+      "lot": "K2802",
+      "wafer": "1"
+     }
+    ],
+    "test_plans": [
+     {
+      "name": "PARAM_MOS",
+      "releases": "latest"
+     }
+    ]
+   }
+  }
+ ],
+ "params": [
+  {
+   "name": "i_ref",
+   "type": "number",
+   "label": "Constant-current criterion (× W/L)",
+   "unit": "A",
+   "default": 1e-07
+  },
+  {
+   "name": "group",
+   "type": "choice",
+   "label": "Colour the geometry plots by",
+   "choices": [
+    "lot",
+    "wafer",
+    "split"
+   ],
+   "default": "lot"
+  }
+ ],
+ "steps": [
+  {
+   "id": "vt",
+   "label": "Extract Vt (constant current)",
+   "cmd": "window.new",
+   "args": {
+    "kind": "extraction",
+    "recipe": "Vt_cc",
+    "params": {
+     "i_ref": "${i_ref}"
+    }
+   }
+  },
+  {
+   "id": "ss",
+   "label": "Extract the subthreshold swing",
+   "cmd": "window.new",
+   "args": {
+    "kind": "extraction",
+    "recipe": "SS"
+   }
+  },
+  {
+   "id": "ion",
+   "label": "Extract Ion",
+   "cmd": "window.new",
+   "args": {
+    "kind": "extraction",
+    "recipe": "Ion"
+   }
+  },
+  {
+   "id": "vt_L",
+   "label": "Vt vs L",
+   "cmd": "window.new",
+   "args": {
+    "kind": "graph",
+    "selection": "meas=Id(Vg)",
+    "title": "Vt vs L",
+    "graph": {
+     "type": "box",
+     "x": "L",
+     "y": "Vt_cc",
+     "groupBy": "L",
+     "colourBy": "${group}"
+    }
+   }
+  },
+  {
+   "id": "ss_L",
+   "label": "SS vs L",
+   "cmd": "window.new",
+   "args": {
+    "kind": "graph",
+    "selection": "meas=Id(Vg)",
+    "title": "SS vs L",
+    "graph": {
+     "type": "box",
+     "x": "L",
+     "y": "SS",
+     "groupBy": "L",
+     "colourBy": "${group}"
+    }
+   }
+  },
+  {
+   "id": "ion_L",
+   "label": "Ion vs L",
+   "cmd": "window.new",
+   "args": {
+    "kind": "graph",
+    "selection": "meas=Id(Vg)",
+    "title": "Ion vs L",
+    "graph": {
+     "type": "box",
+     "x": "L",
+     "y": "Ion",
+     "groupBy": "L",
+     "colourBy": "${group}"
+    }
+   }
+  },
+  {
+   "id": "summary",
+   "label": "Table of medians per geometry",
+   "script": "import statistics\nvt = paillasse.extract('Vt_cc', i_ref=params['i_ref'])\nss = paillasse.extract('SS')\nrows = {}\nfor c in paillasse.curves(meas='Id(Vg)'):\n    for name, vals in (('Vt_cc (V)', vt), ('SS (mV/dec)', ss)):\n        v = vals.get(c.id)\n        if v is not None:\n            rows.setdefault((c.get('W'), c.get('L')), {}).setdefault(name, []).append(v)\ntable = [{'W': w, 'L': l, **{k: round(statistics.median(v), 4) for k, v in d.items()}, 'N': max(len(v) for v in d.values())} for (w, l), d in sorted(rows.items(), key=lambda x: (str(x[0][0]), float(x[0][1] or 0)))]\npaillasse.table('Medians per geometry', table)\npaillasse.result(f'{len(table)} geometries')\n"
+  }
+ ],
+ "adapt": [
+  {
+   "kind": "field_alias",
+   "field": "L",
+   "alternatives": [
+    "Lg",
+    "L_um",
+    "length"
+   ],
+   "note": "gate length under another name"
+  },
+  {
+   "kind": "field_alias",
+   "field": "W",
+   "alternatives": [
+    "Wg",
+    "W_um",
+    "width"
+   ]
+  },
+  {
+   "kind": "skip_if_empty",
+   "step": "ion",
+   "note": "no saturation curves: Ion cannot be extracted"
+  },
+  {
+   "kind": "skip_if_empty",
+   "step": "ion_L"
+  }
+ ],
+ "outputs": [
+  {
+   "kind": "window",
+   "step": "vt_L"
+  },
+  {
+   "kind": "window",
+   "step": "ss_L"
+  },
+  {
+   "kind": "window",
+   "step": "ion_L"
+  },
+  {
+   "kind": "table",
+   "step": "summary"
+  },
+  {
+   "kind": "report",
+   "title": "MOS parameters per geometry"
+  }
+ ]
+}

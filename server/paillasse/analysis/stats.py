@@ -226,3 +226,113 @@ def describe(values) -> dict:
     q1, med, q3 = np.percentile(v, [25, 50, 75])
     return {"N": int(v.size), "mean": float(v.mean()), "median": float(med), "sigma": float(v.std(ddof=1)) if v.size > 1 else 0.0,
             "min": float(v.min()), "max": float(v.max()), "q1": float(q1), "q3": float(q3)}
+
+
+# ------------------------------------------------------------------ linear location models
+# ln t = X @ b + s * z: used by EM (Black's law: columns for each lot, ln j and 1/kT), and by any
+# life model whose acceleration is linear in its parameters. Fixed coefficients enter as an offset.
+
+
+@dataclass
+class LinFit:
+    dist: str
+    names: list  # names of the free columns of X
+    b: np.ndarray  # coefficients of the free columns
+    log_s: float
+    cov: np.ndarray  # covariance of [log_s, b...]
+    nll: float
+    n: int
+
+    @property
+    def theta(self) -> np.ndarray:
+        return np.concatenate([[self.log_s], self.b])
+
+    @property
+    def k(self) -> int:
+        return self.b.size + 1
+
+    @property
+    def aic(self) -> float:
+        return 2 * self.k + 2 * self.nll
+
+    @property
+    def shape(self) -> float:
+        s = math.exp(self.log_s)
+        return 1 / s if self.dist == "weibull" else s
+
+    def shape_ci(self, level=0.95):
+        z = stats.norm.ppf(0.5 + level / 2)
+        se = math.sqrt(max(self.cov[0, 0], 0))
+        lo, hi = self.log_s - z * se, self.log_s + z * se
+        return (math.exp(-hi), math.exp(-lo)) if self.dist == "weibull" else (math.exp(lo), math.exp(hi))
+
+    def coef(self, name: str, level=0.95):
+        i = self.names.index(name)
+        z = stats.norm.ppf(0.5 + level / 2)
+        se = math.sqrt(max(self.cov[1 + i, 1 + i], 0))
+        return float(self.b[i]), (float(self.b[i] - z * se), float(self.b[i] + z * se)), se
+
+    def log_quantile(self, x: np.ndarray, offset: float, p: float, level=0.95):
+        """ln t_p for one covariate row x (free columns) plus a fixed offset, with a delta-method CI."""
+        zq = quantile_z(self.dist, p)
+        val = float(x @ self.b + offset + math.exp(self.log_s) * zq)
+        grad = np.concatenate([[math.exp(self.log_s) * zq], x])
+        z = stats.norm.ppf(0.5 + level / 2)
+        se = math.sqrt(max(float(grad @ self.cov @ grad), 0))
+        return val, val - z * se, val + z * se
+
+
+def fit_linear(t, failed, X, names, dist="lognormal", offset=None) -> LinFit:
+    t = np.asarray(t, float)
+    failed = np.asarray(failed, bool)
+    X = np.asarray(X, float)
+    off = np.zeros(t.size) if offset is None else np.asarray(offset, float)
+    lt = np.log(t)
+
+    def nll(th):
+        log_s, b = th[0], th[1:]
+        s = math.exp(log_s)
+        z = (lt - X @ b - off) / s
+        lpdf, lsf = _z_logpdf_logsf(dist, z)
+        return -float(np.sum(np.where(failed, lpdf - log_s - lt, lsf)))
+
+    b0, *_ = np.linalg.lstsq(X, lt - off, rcond=None)
+    resid = lt - off - X @ b0
+    x0 = np.concatenate([[math.log(max(float(np.std(resid)), 0.05))], b0])
+    res = optimize.minimize(nll, x0, method="BFGS", options={"gtol": 1e-8, "maxiter": 5000})
+    res = optimize.minimize(nll, res.x, method="Nelder-Mead", options={"xatol": 1e-9, "fatol": 1e-11, "maxiter": 40000})
+    H = _hessian(nll, res.x)
+    try:
+        cov = np.linalg.inv(H)
+    except np.linalg.LinAlgError:
+        cov = np.linalg.pinv(H)
+    return LinFit(dist, list(names), res.x[1:], float(res.x[0]), cov, float(res.fun), int(t.size))
+
+
+def probit(F):
+    return stats.norm.ppf(np.asarray(F, float))
+
+
+def welch(a, b) -> dict:
+    """Welch's t-test between two samples."""
+    a, b = np.asarray(a, float), np.asarray(b, float)
+    if a.size < 2 or b.size < 2:
+        return {"t": None, "p": None, "diff": None}
+    r = stats.ttest_ind(a, b, equal_var=False)
+    return {"t": float(r.statistic), "p": float(r.pvalue), "diff": float(a.mean() - b.mean())}
+
+
+def benjamini_hochberg(p: list[float]) -> list[float]:
+    """False-discovery-rate adjusted p-values, for many parameters tested at once."""
+    p = np.asarray(p, float)
+    n = p.size
+    if n == 0:
+        return []
+    o = np.argsort(p)
+    adj = np.empty(n)
+    prev = 1.0
+    for rank in range(n, 0, -1):
+        i = o[rank - 1]
+        prev = min(prev, p[i] * n / rank)
+        adj[i] = prev
+    return adj.tolist()

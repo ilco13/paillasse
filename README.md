@@ -1,7 +1,8 @@
 # Paillasse — standalone mockup
 
 Paillasse is a workbench for electrical characterisation and reliability engineers: find data,
-plot it, clean it, extract parameters, analyse lifetimes (TDDB), and write the report.
+plot it, clean it, extract parameters, analyse lifetimes (TDDB, EM, HCI, BTI, NVM), complete the
+database, automate with workflows and scripts, and write the report.
 
 This is the **standalone mockup** ([spec](docs/spec/mockup.md)): the same application, running on one
 PC with no company infrastructure. Every IT component sits behind an interface with a local
@@ -55,6 +56,16 @@ lasso (curve and point mode) with exclude / restore / delete, cleaning rules, ex
 Ion and breakdown with linked table / curve / box plot, TDDB in CVS with per-lot offsets and JEDEC
 checks, undo/redo (30 steps), workspace save / close / reopen on any screen size, PowerPoint report.
 
+Reliability: TDDB in CVS, CCS (Qbd) and voltage ramps; electromigration (Black's law, N lines at a
+ppm target); degradation with profiles for HCI NMOS/PMOS, NBTI and PBTI (master curve, recovery and
+measurement-delay correction); NVM endurance and retention. Each window ends with its JEDEC checks.
+
+Edit › Edit database completes and corrects the attributes per maskset, lot, wafer, die, device and
+test plan (rules, CSV, paste); manual values override the source everywhere. The Workflow menu
+records, edits and runs workflows (bind, adapt, dry run, run, review, provenance, rerun exactly) from
+a library with user, shared and reference folders, and opens the script console (Python in a server
+sandbox). Help › Manual (F1) is the full user manual, with a page per window and command.
+
 Windows are dockview panels: docked and tiled, or floating (Window › Floating windows, MDI mode);
 the side bar and the inspector dock left or right (View menu, or ⇄ on their tab bar).
 
@@ -63,7 +74,7 @@ the side bar and the inspector dock left or right (View menu, or ⇄ on their ta
 ```
 .venv/bin/python -m pytest              # analysis vs true values, workspaces, API, config, results store
 python e2e/run.py                       # engineer scenario through the GUI in Chromium (needs Node + Playwright)
-cd web && npm test                      # expression / filter language
+cd web && npm test                      # expression / filter language, the manual (commands, links)
 ```
 
 Requirement coverage: [docs/spec/requirements.md](docs/spec/requirements.md).

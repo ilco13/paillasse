@@ -4,7 +4,9 @@ import "dockview/dist/styles/dockview.css"
 import "./style.css"
 import {api, ApiError, jobs, Sync} from "./api.ts"
 import {addMetas, data, ensureArrays, resetData, selection, visibleIds} from "./data.ts"
-import {emptyDoc, store} from "./store.ts"
+import {emptyDoc, registry, store} from "./store.ts"
+import {recordLog, recorder} from "./workflows/engine.ts"
+import {ConsoleView} from "./ui/workflows.ts"
 import {addFixedPanels, app, emit, initDesktop, restoreLayout, setTheme, syncPanels} from "./ui/app.ts"
 import {buildMenubar, buildStatusbar, buildTitleTools, installShortcuts, registerUiCommands} from "./ui/commands.ts"
 import {confirmDialog, h, notifyListeners, reportClientError, toast} from "./ui/dom.ts"
@@ -13,6 +15,9 @@ import {GraphView} from "./ui/graphview.ts"
 import {inspectorView} from "./ui/inspector.ts"
 import {commandLog, sidebarView} from "./ui/sidebar.ts"
 import {TddbView} from "./ui/tddb.ts"
+import {LifeView} from "./ui/reliability.ts"
+import {DatabaseView} from "./ui/database.ts"
+import {HelpView, openHelp} from "./help/help.ts"
 import {workspaceDialog} from "./ui/workspaces.ts"
 
 ;(window as any).__paillasse = store
@@ -26,13 +31,21 @@ app.factories = {
   graph: w => new GraphView(w as any),
   extraction: w => new ExtractionView(w as any),
   tddb: w => new TddbView(w as any),
+  em: w => new LifeView(w as any),
+  degradation: w => new LifeView(w as any),
+  nvm: w => new LifeView(w as any),
+  database: w => new DatabaseView(w as any),
 }
 let sidebar: ReturnType<typeof sidebarView> | null = null
 app.fixed = {
   sidebar: () => (sidebar = sidebarView()),
   inspector: () => inspectorView(),
   desk: () => ({element: h("div", {class: "pane desk"}), update() {}}),
+  help: () => new HelpView(),
+  console: () => new ConsoleView(),
 }
+recorder.listeners.add(() => emit("recorder"))
+window.addEventListener("paillasse:help", e => openHelp((e as CustomEvent).detail))
 
 async function openWorkspace(owner: string, name: string, readonly: boolean, session?: string) {
   if (app.ws && !session) await closeWorkspace()
@@ -109,7 +122,8 @@ async function boot() {
     onState: (state, pending, msg) => { app.syncState = {state, pending, msg: msg ?? ""}; renderStatus() },
   })
   store.log = cmd => {
-    commandLog.push({name: cmd.name, at: cmd.at})
+    commandLog.push({name: cmd.name, at: cmd.at, args: registry.get(cmd.name)?.undoable || cmd.name.startsWith("edit.") ? cmd.args : undefined})
+    recordLog(cmd)
     if (commandLog.length > 500) commandLog.shift()
     if (app.ws && !app.ws.readonly && !cmd.name.startsWith("selection.set")) app.sync!.push(cmd)
   }

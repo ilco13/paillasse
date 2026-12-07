@@ -14,8 +14,9 @@ def tddb_checks(res: dict, jedec: dict, opts: dict) -> list[dict]:
     out = []
     nv = len(res["voltages"])
     need = j["min_stress_conditions"]["value"]
-    out.append(_chk("ok" if nv >= need else "warning",
-                     f"Stress conditions: {nv} voltages (minimum {need})", j["min_stress_conditions"], "min_stress_conditions"))
+    if res.get("mode", "CVS") == "CVS":
+        out.append(_chk("ok" if nv >= need else "warning",
+                         f"Stress conditions: {nv} voltages (minimum {need})", j["min_stress_conditions"], "min_stress_conditions"))
     nl = len(res["lots"])
     need_l = j["min_lots"]["value"]
     out.append(_chk("ok" if nl >= need_l else "warning", f"Lots: {nl} (minimum {need_l})", j["min_lots"], "min_lots"))
@@ -40,6 +41,14 @@ def tddb_checks(res: dict, jedec: dict, opts: dict) -> list[dict]:
     chosen = res.get("accel")
     out.append(_chk("info", f"Voltage acceleration: {chosen} (best by AIC: {res['best_model']}, runner-up: {res['runner_up']})",
                      j["acceleration_models"], "acceleration_models"))
+    if res.get("mode", "CVS") != "CVS":
+        what = "charge to breakdown and time at the stress current" if res["mode"] == "CCS" else "breakdown voltage distribution"
+        out.append({"status": "info", "text": f"{res['mode']}: single stress condition, no acceleration model; results are the {what}",
+                    "clause": "JESD263", "key": "mode", "provisional": True})
+        out.append(_chk("info", f"Confidence level {res['level']:.0%} two-sided", j["confidence_level"], "confidence_level"))
+        out.append({"status": "info", "text": f"Censored devices (no breakdown before end of test): {sum(1 for r in res['rows'] if not r['failed'])}",
+                    "clause": "", "key": "censoring", "provisional": False})
+        return out
     vmin, vmax = min(res["voltages"]), max(res["voltages"])
     span = max(vmax - vmin, 1e-9)
     use_v = res["use"]["V"]
@@ -50,7 +59,7 @@ def tddb_checks(res: dict, jedec: dict, opts: dict) -> list[dict]:
                      + (" — not per JEDEC" if far > limit else ""), j["max_extrapolation_ratio_V"], "max_extrapolation_ratio_V"))
     lvl = res["level"]
     out.append(_chk("info", f"Confidence level {lvl:.0%} two-sided", j["confidence_level"], "confidence_level"))
-    out.append(_chk("info", f"Area scaling: Poisson, test {res['use']['area_test_cm2']:g} cm² → use {res['use']['area_cm2']:g} cm²",
+    out.append(_chk("info", f"Area scaling: Poisson, test {res['use']['area_test_cm2']:g} cm² → use {res['use']['area_cm2']:g} cm²" if res['use']['area_cm2'] else "Area scaling: none (VBD on the tested area)",
                      j["area_scaling"], "area_scaling"))
     cens = sum(1 for r in res["rows"] if not r["failed"])
     out.append({"status": "info", "text": f"Censored devices (no breakdown before end of test): {cens}", "clause": "", "key": "censoring",

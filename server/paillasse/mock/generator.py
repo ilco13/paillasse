@@ -53,6 +53,11 @@ LOT_FACTORS = [1.0, 2.23, 0.55]
 GEOMETRY = json.loads((Path(__file__).resolve().parents[1] / "defaults" / "wafer_geometry.json").read_text())
 
 
+def norm_quantiles(n: int) -> np.ndarray:
+    from scipy.stats import norm
+    return norm.ppf((np.arange(n) + 0.5) / n)
+
+
 def die_grid(maskset: str, edge_mm: float = 3.0) -> list[tuple[int, int]]:
     """Dies fully inside the wafer minus the edge exclusion, from the wafer geometry."""
     g = GEOMETRY[maskset]
@@ -375,7 +380,7 @@ class Generator:
         conds = [(2.0, 300.0), (2.0, 325.0), (3.0, 300.0)]  # MA/cm2, °C
         t = np.linspace(0, 1000, 201)  # h
         truth = {"sigma": sigma, "n": n_black, "Ea_eV": ea, "t50_ref_h": t50_ref, "j_ref": 2.0, "T_ref_C": 300.0,
-                 "lot_factors": dict(zip(lots, LOT_FACTORS)), "criterion_dR_pct": 10.0}
+                 "lot_factors": dict(zip(lots, LOT_FACTORS)), "criterion_dR_pct": 10.0, "devices": {}}
         for li, lot in enumerate(lots):
             path = self.out / tech / maskset / f"{lot}_EM_r1.h5"
             with h5py.File(path, "w") as f:
@@ -386,8 +391,11 @@ class Generator:
                 _attrs(gd, die_x=0, die_y=0)
                 for (j, temp) in conds:
                     af = (j / 2.0) ** -n_black * math.exp(ea / K_B * (1 / (temp + 273.15) - 1 / 573.15))
+                    # stratified lognormal sample (shuffled normal quantiles): realistic scatter whose
+                    # sample statistics stay close to the true model, so analyses can be checked against it
+                    zs = rng.permutation(norm_quantiles(20))
                     for k in range(20):
-                        tf = t50_ref * LOT_FACTORS[li] * af * math.exp(sigma * rng.standard_normal())
+                        tf = t50_ref * LOT_FACTORS[li] * af * math.exp(sigma * zs[k])
                         r0 = 10.0 * (1 + 0.01 * rng.standard_normal())
                         r = r0 * (1 + 0.1 * np.clip(t / tf, 0, None) ** 2)
                         r = np.where(t > tf * 1.05, r0 * 50, r) * (1 + 0.001 * rng.standard_normal(t.size))
@@ -396,6 +404,7 @@ class Generator:
                         _attrs(g, meas="R(t)", device=name, type="EM_LINE", j_MA_cm2=j, T=temp, material="Cu")
                         _ds(g, "t", t, "h")
                         _ds(g, "R", r, "Ohm")
+                        truth["devices"][f"{lot}/W01/X+0Y+0/{name}"] = {"tf_true": tf, "j": j, "T": temp}
         self.truth.mechanisms["EM"] = truth
 
     def hci(self, tech, maskset, lots):
@@ -426,7 +435,7 @@ class Generator:
 
     def bti(self, tech, maskset, lots):
         rng = self.rng
-        a, gamma, n_kin, ea = 2.0e-3, 3.0, 0.17, 0.12
+        a, gamma, n_kin, ea = 2.0e-5, 3.0, 0.17, 0.12  # V: about 40 mV after 1e4 s at -2 V
         ts = np.logspace(0, 4, 20)
         tr = np.logspace(-3, 3, 13)
         truth = {"A": a, "gamma_per_V": gamma, "n": n_kin, "Ea_eV": ea, "recovery_frac_per_dec": 0.06}

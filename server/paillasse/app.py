@@ -20,10 +20,13 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
 from . import __version__
-from .analysis import cleaning, extract, stats, tddb
+from .analysis import cleaning, degradation, em, extract, nvm, stats, tddb
 from .config import Config
 from .infra.factory import Infra, build
 from .report import pptx_report
+from .workflows import sandbox
+from .workflows.library import WorkflowError
+from .workflows.validate import SCHEMA as WORKFLOW_SCHEMA, validate as validate_workflow
 from .workspace.store import WorkspaceManager
 
 log = logging.getLogger("paillasse")
@@ -237,7 +240,9 @@ def create_app(cfg: Config, proxy_secret: str | None, web_dist: Path | None = No
         body = struct.pack("<I", len(head) + pad) + head + b" " * pad + b"".join(chunks)
         return Response(body, media_type="application/octet-stream")
 
-    def get_curves(h, ids: list[str], excluded_points: dict, xname=None, yname=None, filt=None):
+    def get_curves(h, ids: list[str], excluded_points: dict, xname=None, yname=None, filt=None, attrs: dict | None = None):
+        """Curves of the workspace with their excluded points removed; `attrs` are the Edit database
+        values (manual attributes and overrides) sent by the client, which take precedence."""
         metas = {m["id"]: m for m in h.curve_metas()} if not hasattr(h, "_metas") else h._metas
         out = []
         for cid in ids:
@@ -253,8 +258,9 @@ def create_app(cfg: Config, proxy_secret: str | None, web_dist: Path | None = No
             for i in excluded_points.get(cid, []):
                 if 0 <= i < keep.size:
                     keep[i] = False
-            out.append({"id": cid, "attrs": m["attrs"], "arrays": {k: v[keep] for k, v in arrs.items()},
-                        "x": x, "y": y})
+            a = {**m["attrs"], **((attrs or {}).get(cid) or {})}
+            out.append({"id": cid, "attrs": a, "arrays": {k: v[keep] for k, v in arrs.items()},
+                        "x": x, "y": y, "xname": x, "yname": y})
         return out
 
     @app.post("/api/ws/{session}/clean")
@@ -274,7 +280,7 @@ def create_app(cfg: Config, proxy_secret: str | None, web_dist: Path | None = No
         b = await request.json()
 
         def work():
-            curves = get_curves(h, b["ids"], b.get("excluded_points", {}))
+            curves = get_curves(h, b["ids"], b.get("excluded_points", {}), attrs=b.get("attrs"))
             rows = []
             for c in curves:
                 v = extract.run_recipe(b["recipe"], c, b.get("params"))
@@ -292,13 +298,128 @@ def create_app(cfg: Config, proxy_secret: str | None, web_dist: Path | None = No
         jedec = cfg.config_json("jedec_defaults.json")["tddb"]
 
         def work():
-            curves = get_curves(h, b["ids"], b.get("excluded_points", {}))
+            curves = get_curves(h, b["ids"], b.get("excluded_points", {}), attrs=b.get("attrs"))
             cv = [{"id": c["id"], "attrs": c["attrs"], "x": c["arrays"][c["x"]], "y": c["arrays"][c["y"]]} for c in curves]
             if not cv:
                 return {"error": "no TDDB curves in the selection"}
             return tddb.analyse(cv, jedec, b.get("options", {}))
 
         return _jsonable(await run_in_threadpool(work))
+
+    def life_endpoint(name: str, run):
+        async def ep(request: Request, session: str):
+            h = handle(request, session)
+            b = await request.json()
+            jed = cfg.config_json("jedec_defaults.json")
+
+            def work():
+                curves = get_curves(h, b["ids"], b.get("excluded_points", {}), attrs=b.get("attrs"))
+                if not curves:
+                    return {"error": f"no curves for the {name} analysis in the selection"}
+                return run(curves, jed, b.get("options", {}))
+
+            return _jsonable(await run_in_threadpool(work))
+
+        app.post(f"/api/ws/{{session}}/{name}")(ep)
+
+    def _em(curves, jed, o):
+        cv = [{"id": c["id"], "attrs": c["attrs"], "x": c["arrays"][c["x"]], "y": c["arrays"][c["y"]]} for c in curves]
+        return em.analyse(cv, jed["em"], o)
+
+    life_endpoint("em", _em)
+    life_endpoint("degradation", lambda curves, jed, o: degradation.analyse(curves, cfg.config_json("degradation_profiles.json"), jed["degradation"], o))
+    life_endpoint("nvm", lambda curves, jed, o: nvm.analyse(curves, jed["nvm"], o))
+
+    def _tddb(curves, jed, o):
+        cv = [{"id": c["id"], "attrs": c["attrs"], "x": c["arrays"][c["x"]], "y": c["arrays"][c["y"]]} for c in curves]
+        return tddb.analyse(cv, jed["tddb"], o)
+
+    ANALYSES = {"tddb": _tddb, "em": _em,
+                "degradation": lambda curves, jed, o: degradation.analyse(curves, cfg.config_json("degradation_profiles.json"), jed["degradation"], o),
+                "nvm": lambda curves, jed, o: nvm.analyse(curves, jed["nvm"], o)}
+
+    # ------------------------------------------------------------ workflows
+    def wf_call(fn, *a, **k):
+        try:
+            return fn(*a, **k)
+        except WorkflowError as e:
+            raise HTTPException(400, str(e))
+
+    @app.get("/api/workflows")
+    def wf_list(request: Request):
+        return {"workflows": infra.workflows.list(user_of(request)), "admin": infra.identity.is_admin(user_of(request))}
+
+    @app.get("/api/workflows/schema")
+    def wf_schema():
+        return WORKFLOW_SCHEMA
+
+    @app.get("/api/workflows/get")
+    def wf_get(request: Request, folder: str, name: str, owner: str = "", version: int | None = None):
+        return wf_call(infra.workflows.get, folder, name, user_of(request), owner, version)
+
+    @app.post("/api/workflows/validate")
+    async def wf_validate(request: Request):
+        return {"errors": validate_workflow((await request.json()).get("workflow"))}
+
+    @app.post("/api/workflows/save")
+    async def wf_save(request: Request):
+        b = await request.json()
+        return wf_call(infra.workflows.save, b.get("folder", "user"), b["workflow"], user_of(request))
+
+    @app.post("/api/workflows/fork")
+    async def wf_fork(request: Request):
+        b = await request.json()
+        return wf_call(infra.workflows.fork, b["folder"], b["name"], user_of(request), b.get("owner", ""), b.get("version"), b.get("new_name"))
+
+    @app.post("/api/ws/{session}/script")
+    async def script(request: Request, session: str):
+        """Runs a script in the sandbox. Its reads are answered here, on the curves the client
+        sends (the visible ones, with their manual attributes); its changes come back as commands."""
+        h = handle(request, session)
+        b = await request.json()
+        ids = list(b.get("ids") or [])
+        attrs = b.get("attrs") or {}
+        excl = b.get("excluded_points") or {}
+        jed = cfg.config_json("jedec_defaults.json")
+        metas = {m["id"]: m for m in h.curve_metas()}
+
+        def rpc(method: str, a: dict):
+            if method == "curves":
+                match = a.get("match") or {}
+                out = []
+                for cid in ids:
+                    m = metas.get(cid)
+                    if not m:
+                        continue
+                    at = {**m["attrs"], **(attrs.get(cid) or {})}
+                    if all(str(at.get(k)) == str(v) for k, v in match.items()):
+                        out.append({"id": cid, "attrs": at})
+                return out
+            if method == "arrays":
+                c = get_curves(h, [a["id"]], excl)
+                if not c:
+                    raise ValueError(f"no curve {a['id']}")
+                return {k: v.tolist() for k, v in c[0]["arrays"].items()}
+            if method == "extract":
+                if a["recipe"] not in extract.RECIPES:
+                    raise ValueError(f"unknown recipe {a['recipe']} (recipes: {', '.join(extract.RECIPES)})")
+                sel = a.get("ids") or extract.recipe_curves(a["recipe"], [metas[i] for i in ids if i in metas])
+                return {c["id"]: extract.run_recipe(a["recipe"], c, a.get("params") or None).to_dict()["value"]
+                        for c in get_curves(h, sel, excl, attrs=attrs)}
+            if method == "analyse":
+                kind = a["kind"]
+                if kind not in ANALYSES:
+                    raise ValueError(f"unknown analysis {kind} (analyses: {', '.join(ANALYSES)})")
+                curves = get_curves(h, a.get("ids") or ids, excl, attrs=attrs)
+                return _jsonable(ANALYSES[kind](curves, jed, a.get("options") or {}))
+            raise ValueError(f"unknown call {method}")
+
+        limit = float(cfg.server.get("script_timeout_s", 60))
+        return _jsonable(await run_in_threadpool(sandbox.run, b.get("code", ""), b.get("params") or {}, rpc, min(float(b.get("timeout_s", limit)), limit)))
+
+    @app.get("/api/degradation/profiles")
+    def degradation_profiles():
+        return {k: v for k, v in cfg.config_json("degradation_profiles.json").items() if not k.startswith("_")}
 
     @app.get("/api/jedec")
     def jedec_defaults():

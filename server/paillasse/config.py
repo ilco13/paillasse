@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from importlib import resources
 from pathlib import Path
 
-DEFAULT_FILES = ["paillasse.toml", "wafer_geometry.json", "hdf5_mapping.json", "jedec_defaults.json", "aliases.json"]
+DEFAULT_FILES = ["paillasse.toml", "wafer_geometry.json", "hdf5_mapping.json", "jedec_defaults.json", "aliases.json", "degradation_profiles.json"]
 
 
 def default_data_root() -> Path:
@@ -47,10 +47,16 @@ class Config:
         return self.root / "config"
 
     def config_json(self, name: str) -> dict:
+        """A config file from the data root, over the shipped defaults: sections added by a newer
+        version (e.g. new mechanisms in jedec_defaults.json) appear without touching the user's file."""
         p = self.config_dir / name
+        base = json.loads(resources.files("paillasse.defaults").joinpath(name).read_text("utf-8"))
         if not p.exists():
-            return json.loads(resources.files("paillasse.defaults").joinpath(name).read_text("utf-8"))
-        return json.loads(p.read_text("utf-8"))
+            return base
+        user = json.loads(p.read_text("utf-8"))
+        if isinstance(base, dict) and isinstance(user, dict):
+            return {**base, **user}
+        return user
 
     @property
     def identity_header(self) -> str:

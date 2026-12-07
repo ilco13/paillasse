@@ -29,7 +29,26 @@ export interface TddbWin {
   options: {accel: string; per_lot: boolean; use_V: number; use_area: number; ppm: number; level: number}
   overrides: Record<string, {t: number; failed: boolean}>
 }
-export type Win = GraphWin | ExtractionWin | TddbWin
+/** EM, degradation (HCI/BTI) and NVM analysis windows share one shape: options per mechanism. */
+export interface LifeWin {
+  id: string; kind: "em" | "degradation" | "nvm"; title: string; selection: string
+  options: Record<string, any>
+  overrides: Record<string, {t: number; failed: boolean}>
+}
+export interface DatabaseWin { id: string; kind: "database"; title: string; level: DbLevel; filter: string; groups: Record<string, boolean>; order: string[] }
+export interface HelpWin { id: string; kind: "help"; title: string; page: string }
+export type Win = GraphWin | ExtractionWin | TddbWin | LifeWin | DatabaseWin | HelpWin
+
+// ------------------------------------------------------------------ Edit database (workspace metadata)
+export type DbLevel = "maskset" | "lot" | "wafer" | "die" | "device" | "testplan"
+export interface DbColumn { name: string; type: "text" | "number" | "category" | "date"; unit?: string; level: DbLevel }
+export interface DbRule { id: string; level: DbLevel; column: string; kind: string; spec: Record<string, any>; by: string; at: string; changed: number }
+export interface Db {
+  columns: DbColumn[]
+  values: Partial<Record<DbLevel, Record<string, Record<string, any>>>> // level → item key → attribute → manual value
+  rules: DbRule[]
+}
+export const emptyDb = (): Db => ({columns: [], values: {}, rules: []})
 
 export interface Load { id: string; label: string; query: any; n: number }
 
@@ -47,12 +66,15 @@ export interface Doc {
   windows: Record<string, Win>
   order: string[]
   report: {title: string; conclusion: string}
+  db: Db
+  runs: WorkflowRun[]
 }
+export interface WorkflowRun { id: string; workflow: string; version: string; by: string; at: string; params: Record<string, any>; bindings: any; adaptations: string[]; steps: {id: string; cmd: string; status: string; note?: string}[]; data_hash: string; app_version: string }
 
 export const emptyDoc = (): Doc => ({
   version: 1, loads: [], excluded: {}, excludedPoints: {}, pointExclusions: {}, deleted: {}, hidden: {}, tags: {},
   selections: {}, saved: {gm: "d(Id)/d(Vg)", "Drift %": "100*(Id-Id[first])/Id[first]"},
-  windows: {}, order: [], report: {title: "", conclusion: ""},
+  windows: {}, order: [], report: {title: "", conclusion: ""}, db: emptyDb(), runs: [],
 })
 
 export interface CmdDef {
@@ -140,6 +162,7 @@ export class Store {
 
   restore(s: {doc?: Doc; undo?: Hist[]; redo?: Hist[]}) {
     this.doc = s.doc ? {...emptyDoc(), ...s.doc} : emptyDoc()
+    this.doc.db = {...emptyDb(), ...(this.doc.db ?? {})}
     this.undoStack = s.undo ?? []
     this.redoStack = s.redo ?? []
     this.notify("restore")
@@ -215,4 +238,36 @@ defineCommand({name: "tddb.override", label: "Override breakdown detection", und
     if (!w) return
     if (a.value) w.overrides[a.id] = a.value
     else delete w.overrides[a.id]
+  }})
+defineCommand({name: "analysis.override", label: "Override failure detection", undoable: true,
+  apply: (d, a: {win: string; id: string; value: {t: number; failed: boolean} | null}) => {
+    const w = d.windows[a.win] as LifeWin
+    if (!w) return
+    if (a.value) w.overrides[a.id] = a.value
+    else delete w.overrides[a.id]
+  }})
+
+// Edit database: every change is one command and one undo step, whatever its size
+defineCommand({name: "db.add_column", label: "Add database column", undoable: true,
+  apply: (d, a: DbColumn) => { if (!d.db.columns.some(c => c.name === a.name && c.level === a.level)) d.db.columns.push({...a}) }})
+defineCommand({name: "db.remove_column", label: "Remove database column", undoable: true,
+  apply: (d, a: {name: string; level: DbLevel}) => {
+    d.db.columns = d.db.columns.filter(c => !(c.name === a.name && c.level === a.level))
+    for (const item of Object.values(d.db.values[a.level] ?? {})) delete item[a.name]
+  }})
+defineCommand({name: "db.set", label: "Edit database values", undoable: true,
+  apply: (d, a: {level: DbLevel; values: Record<string, Record<string, any>>; columns?: DbColumn[]; rule?: Omit<DbRule, "by" | "at" | "changed">}, c) => {
+    for (const col of a.columns ?? []) if (!d.db.columns.some(x => x.name === col.name && x.level === col.level)) d.db.columns.push({...col})
+    const lv = (d.db.values[a.level] ??= {})
+    let n = 0
+    for (const [key, attrs] of Object.entries(a.values)) {
+      const item = (lv[key] ??= {})
+      for (const [k, v] of Object.entries(attrs)) {
+        if (v === null || v === undefined || v === "") delete item[k]
+        else item[k] = v
+        n++
+      }
+      if (!Object.keys(item).length) delete lv[key]
+    }
+    if (a.rule) d.db.rules.push({...a.rule, by: c.user, at: c.now, changed: n})
   }})

@@ -2,7 +2,7 @@
 // values and flags; two: side by side with the differences; several: shared fields, differing
 // fields and statistics.
 
-import {attr, curveLabel, data, fmt, selection} from "../data.ts"
+import {attr, curveLabel, data, fmt, manualAttrs, selection} from "../data.ts"
 import {quantiles} from "../graphs/build.ts"
 import {store} from "../store.ts"
 import {app} from "./app.ts"
@@ -14,7 +14,9 @@ function fieldsOf(id: string): Record<string, any> {
   const m = data.metas.get(id)
   if (!m) return {}
   const out: Record<string, any> = {}
+  const man = manualAttrs(id)
   for (const [k, v] of Object.entries(m.attrs)) if (!HIDE.has(k)) out[k] = v
+  for (const [k, v] of Object.entries(man)) out[k] = m.attrs[k] !== undefined && m.attrs[k] !== v ? `${v} (manual; source: ${m.attrs[k]})` : v
   for (const [k, v] of Object.entries(data.extracted.get(id) ?? {})) out[`⟨${k}⟩`] = v
   out.points = m.n
   out.cleaning = attr(id, "cleaning")

@@ -28,7 +28,8 @@ def detect_all(curves: list[dict], jedec: dict, options: dict) -> list[dict]:
     rows = []
     for c in curves:
         a = c["attrs"]
-        stress = a.get("stress", "CVS")
+        ramp = "ramp" in str(a.get("meas", "")).lower()
+        stress = "RAMP" if ramp else a.get("stress", "CVS")
         crit = options.get("criteria") or default_criteria(jedec, stress, a.get("compliance_A"))
         ev = detect_event(c["x"], c["y"], crit, which=options.get("which", "first"),
                           direction="down" if stress == "CCS" else "up", timing=options.get("timing", "event"))
@@ -39,6 +40,11 @@ def detect_all(curves: list[dict], jedec: dict, options: dict) -> list[dict]:
                "criteria_fired": ev.get("criteria_fired"), "auto": {"t": ev["x"], "failed": bool(ev["event"])}}
         if override:
             row.update(t=override["t"], failed=override["failed"], manual=True)
+        row["mode"] = stress
+        if stress == "CCS" and row["t"] is not None:
+            row["Qbd"] = float(a.get("J_stress", 0.0)) * row["t"]  # C/cm²: charge to breakdown
+        if ramp:
+            row["V"] = float(a.get("ramp_rate_V_s", 0.0))
         rows.append(row)
     return rows
 
@@ -48,6 +54,12 @@ def analyse(curves: list[dict], jedec: dict, options: dict) -> dict:
             "ppm": 100.0, "level": jedec["confidence_level"]["value"]}
     opts.update({k: v for k, v in options.items() if v is not None})
     rows = detect_all(curves, jedec, opts)
+    modes = {r["mode"] for r in rows}
+    if len(modes) > 1:
+        return {"error": f"the selection mixes stress modes ({', '.join(sorted(modes))}): analyse CVS, CCS and ramps separately", "rows": rows}
+    mode = modes.pop() if modes else "CVS"
+    if mode == "RAMP":
+        opts["use_area"] = None  # VBD at a failure fraction, on the tested area
     rows_ok = [r for r in rows if r["t"] and r["t"] > 0]
     if not rows_ok:
         return {"error": "no devices with a usable time", "rows": rows}
@@ -149,7 +161,12 @@ def analyse(curves: list[dict], jedec: dict, options: dict) -> dict:
     models = [{"accel": k, "aic": f.aic, "beta": f.shape, "param": float(f.theta[-1]) if f.accel else None,
                "param_name": stats.ACCEL_LABEL.get(k), "delta_aic": f.aic - ranked[0][1].aic} for k, f in ranked]
 
+    if mode == "CCS":
+        j = float(np.median([r["V"] for r in rows_ok]))
+        for l in lot_rows:
+            l["Qbd63_C_cm2"] = l["eta_at_Vref_s"] * j
     result = {
+        "mode": mode, "unit": {"CVS": "s", "CCS": "s", "RAMP": "V"}[mode],
         "rows": rows, "lots": lot_rows, "worst_lot": worst if ng > 1 else None,
         "beta": beta, "beta_ci": [b_lo, b_hi], "beta_ci_lr": [lr_lo, lr_hi], "beta_check": beta_check,
         "accel": ft.accel, "accel_param": acc_param, "models": models,

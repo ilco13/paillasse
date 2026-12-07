@@ -4,7 +4,7 @@
 
 import {Plot, type Glyph, type Scene} from "../graphs/adapter.ts"
 import {probit, sceneKey} from "../graphs/build.ts"
-import {CATEGORICAL, MARKERS, curveLabel, data, ensureArrays, filterIds, fmt, selection, setSelection, visibleIds} from "../data.ts"
+import {CATEGORICAL, MARKERS, attrOverrides, curveLabel, data, ensureArrays, filterIds, fmt, selection, setSelection, visibleIds} from "../data.ts"
 import {store, newId, type TddbWin} from "../store.ts"
 import {api} from "../api.ts"
 import {app, emit, type WinView} from "./app.ts"
@@ -13,7 +13,7 @@ import {selectionMenu} from "./selection.ts"
 
 export function tddbCurves(w: TddbWin): string[] {
   const base = visibleIds().filter(id => !store.doc.hidden[id])
-  return filterIds(base, w.selection).filter(id => ["I(t)", "V(t)"].includes(data.metas.get(id)?.attrs.meas))
+  return filterIds(base, w.selection).filter(id => ["I(t)", "V(t)", "I(V) ramp"].includes(data.metas.get(id)?.attrs.meas))
 }
 
 export class TddbView implements WinView {
@@ -59,11 +59,11 @@ export class TddbView implements WinView {
     const sig = JSON.stringify([ids, ex, w.options, w.overrides])
     if (sig === this.sig) return
     this.sig = sig
-    if (!ids.length) { this.res = null; this.status = "no I(t) or V(t) curves in the selection: load a TDDB test plan"; return }
+    if (!ids.length) { this.res = null; this.status = "no I(t), V(t) or I(V) ramp curves in the selection: load a TDDB or RAMP test plan"; return }
     this.status = "fitting…"
     this.renderBar(w)
     try {
-      const r = await api(`ws/${data.session}/tddb`, {ids, excluded_points: ex, options: {...w.options, overrides: w.overrides}}, {job: "TDDB fit"})
+      const r = await api(`ws/${data.session}/tddb`, {ids, excluded_points: ex, options: {...w.options, overrides: w.overrides}, attrs: attrOverrides(ids)}, {job: "TDDB fit"})
       if (this.sig !== sig) return
       if (r.error) { this.status = r.error; this.res = null; return }
       this.res = r
@@ -98,7 +98,8 @@ export class TddbView implements WinView {
       h("label", {}, "acceleration ", h("select", {"aria-label": "acceleration model", onchange: (e: Event) => set({accel: (e.target as HTMLSelectElement).value})},
         ...["exponential", "power", "1/V"].map(a => h("option", {value: a, selected: a === o.accel}, a)))),
       h("label", {}, h("input", {type: "checkbox", checked: o.per_lot, onchange: (e: Event) => set({per_lot: (e.target as HTMLInputElement).checked})}), " per-lot offsets"),
-      num("use V", "use_V", "0.1"), num("area cm²", "use_area", "0.01"), num("ppm", "ppm", "1"), num("CI level", "level", "0.01"),
+      ...(this.res?.mode && this.res.mode !== "CVS" ? [] : [num("use V", "use_V", "0.1")]),
+      ...(this.res?.mode === "RAMP" ? [] : [num("area cm²", "use_area", "0.01")]), num("ppm", "ppm", "1"), num("CI level", "level", "0.01"),
       h("button", {title: "Apply the JEDEC settings", onclick: () => set({accel: "exponential", per_lot: true, level: 0.95})}, "JEDEC preset"),
       h("span", {class: "muted"}, this.status))
   }
@@ -111,6 +112,7 @@ export class TddbView implements WinView {
     const lvl = `${Math.round(r.level * 100)} %`
     el.append(h("div", {class: "section"}, "Model"),
       h("div", {class: "kv"},
+        h("span", {class: "k"}, "Stress"), h("span", {class: "v"}, {CVS: "constant voltage (CVS)", CCS: "constant current (CCS)", RAMP: "voltage ramps: breakdown voltage"}[r.mode as string] ?? r.mode),
         h("span", {class: "k"}, "Distribution"), h("span", {class: "v"}, "Weibull, common β"),
         h("span", {class: "k"}, "β"), h("span", {class: "v"}, `${fmt(r.beta)}  [${fmt(r.beta_ci[0])}, ${fmt(r.beta_ci[1])}] Wald · [${fmt(r.beta_ci_lr[0])}, ${fmt(r.beta_ci_lr[1])}] LR (${lvl})`),
         h("span", {class: "k"}, "Acceleration"), h("span", {class: "v"}, r.accel_param ? `${r.accel} ${r.accel_param.name} = ${fmt(r.accel_param.value)} [${fmt(r.accel_param.ci[0])}, ${fmt(r.accel_param.ci[1])}]` : "single stress"),
@@ -121,11 +123,14 @@ export class TddbView implements WinView {
     for (const m of r.models) mt.append(h("tr", {class: m.accel === r.accel ? "sel" : ""}, h("td", {}, m.accel + (m.accel === r.best_model ? " (best)" : m.accel === r.runner_up ? " (runner-up)" : "")),
       h("td", {class: "num"}, fmt(m.aic, 6)), h("td", {class: "num"}, fmt(m.delta_aic, 3)), h("td", {class: "num"}, fmt(m.beta)), h("td", {class: "num"}, m.param === null ? "—" : `${m.param_name} ${fmt(m.param)}`)))
     el.append(h("div", {class: "section"}, "Acceleration models, side by side"), mt)
-    const lt = h("table", {class: "grid"}, h("tr", {}, ...["lot", "n / fail", "factor", `factor CI`, "η at V ref (s)", `t at use (${r.use.ppm} ppm, ${r.use.V} V, ${r.use.area_cm2} cm²)`, "CI"].map(c => h("th", {}, c))))
+    const ramp = r.mode === "RAMP", ccs = r.mode === "CCS"
+    const useHead = ramp ? `VBD at ${r.use.ppm} ppm` : `t at use (${r.use.ppm} ppm, ${r.use.V} V, ${r.use.area_cm2} cm²)`
+    const lt = h("table", {class: "grid"}, h("tr", {}, ...["lot", "n / fail", "factor", `factor CI`, ramp ? "VBD63 (V)" : "η at V ref (s)", ...(ccs ? ["Qbd63 (C/cm²)"] : []), useHead, "CI"].map(c => h("th", {}, c))))
     for (const l of r.lots) lt.append(h("tr", {class: l.lot === r.worst_lot ? "failed" : ""}, h("td", {}, l.lot + (l.lot === r.worst_lot ? " (worst)" : "")),
       h("td", {}, `${l.n} / ${l.n_fail}`), h("td", {class: "num"}, `×${fmt(l.factor)}`), h("td", {class: "num"}, `${fmt(l.factor_ci[0])} – ${fmt(l.factor_ci[1])}`),
-      h("td", {class: "num"}, fmt(l.eta_at_Vref_s)), h("td", {class: "num"}, `${fmt(l.t_use_s)} s (${fmt(l.t_use_s / 3.156e7)} y)`),
-      h("td", {class: "num"}, `${fmt(l.t_use_ci[0])} – ${fmt(l.t_use_ci[1])} s`)))
+      h("td", {class: "num"}, fmt(l.eta_at_Vref_s)), ...(ccs ? [h("td", {class: "num"}, fmt(l.Qbd63_C_cm2))] : []),
+      h("td", {class: "num"}, ramp ? `${fmt(l.t_use_s)} V` : `${fmt(l.t_use_s)} s (${fmt(l.t_use_s / 3.156e7)} y)`),
+      h("td", {class: "num"}, `${fmt(l.t_use_ci[0])} – ${fmt(l.t_use_ci[1])} ${r.unit}`)))
     el.append(h("div", {class: "section"}, "Per-lot offsets and lifetimes"), lt)
     el.append(h("div", {class: "section"}, "JEDEC compliance"))
     for (const c of r.checks) el.append(h("div", {class: "check"}, h("span", {class: `st ${c.status}`}, c.status),
@@ -146,17 +151,17 @@ export class TddbView implements WinView {
         const sel = p.ids.map((id: string) => selection.curves.has(id))
         glyphs.push({id: `p${i}`, type: "scatter", data: {x: p.t, y: p.W, label: p.ids.map(curveLabel), size: sel.map((s: boolean) => s ? 11 : 6),
           color: sel.map((s: boolean) => s ? "#d62728" : col)}, props: {marker: mk, fill_color: "@color", line_color: "@color", size: "@size"},
-          selectable: true, hover: [["device", "@label"], ["t", "@x{0.000g} s"]]})
+          selectable: true, hover: [["device", "@label"], [r.mode === "RAMP" ? "VBD" : "t", `@x{0.000g} ${r.unit}`]]})
         this.pick.push(p.ids.map((id: string) => ({curve: id, point: -1})))
         glyphs.push({id: `f${i}`, type: "line", data: {x: p.fit_t, y: p.fit_W}, props: {line_color: col, line_dash: [5, 3]}})
-        legend.push({label: `${p.lot} · ${p.V} V (${p.n - p.n_censored}/${p.n})`, glyphs: [`p${i}`, `f${i}`]})
+        legend.push({label: `${p.lot} · ${r.mode === "CVS" ? `${p.V} V` : r.mode === "CCS" ? `${p.V} A/cm²` : `${p.V} V/s`} (${p.n - p.n_censored}/${p.n})`, glyphs: [`p${i}`, `f${i}`]})
       })
     }
     const F = [0.001, 0.01, 0.05, 0.1, 0.2, 0.5, 0.632, 0.9, 0.99, 0.999]
-    const scene: Scene = {key: "", glyphs, x: {label: "time to breakdown (s)", log: true},
+    const scene: Scene = {key: "", glyphs, x: {label: r?.mode === "RAMP" ? "breakdown voltage (V)" : "time to breakdown (s)", log: true},
       y: {label: "cumulative failure (Weibull scale)", ticks: {values: F.map(f => Math.log(-Math.log(1 - f))), labels: F.map(f => `${+(f * 100).toPrecision(3)}%`)}, range: [-7.5, 2.2]},
       legend: {items: legend, location: "top_left"}}
-    scene.key = sceneKey(scene, app.dark, "weibull" + (r ? r.plot.length : 0))
+    scene.key = sceneKey(scene, app.dark, "weibull" + (r ? r.plot.length + r.mode : 0))
     void probit
     await this.weibull.render(scene, {dark: app.dark})
   }
@@ -176,11 +181,11 @@ export class TddbView implements WinView {
         const y = Array.from(a[m.y]).map(Math.abs)
         glyphs.push({id: "c", type: "line", data: {x: Array.from(a[m.x]), y}, props: {line_color: "#0072B2", line_width: 1.5}})
       }
-      if (row?.failed) marks.push({kind: "vline", value: row.t, label: `${row.criterion}${row.manual ? " (manual)" : ""} at ${fmt(row.t)} s`})
-      title = `${curveLabel(id)} — ${row?.failed ? `breakdown at ${fmt(row.t)} s by ${row.criterion} (fired: ${(row.criteria_fired ?? []).join(", ")})` : "censored (no breakdown)"}`
+      if (row?.failed) marks.push({kind: "vline", value: row.t, label: `${row.criterion}${row.manual ? " (manual)" : ""} at ${fmt(row.t)} ${r.unit}`})
+      title = `${curveLabel(id)} — ${row?.failed ? `breakdown at ${fmt(row.t)} ${r.unit}${row.Qbd ? ` (Qbd ${fmt(row.Qbd)} C/cm²)` : ""} by ${row.criterion} (fired: ${(row.criteria_fired ?? []).join(", ")})` : "censored (no breakdown)"}`
     }
     const m = id ? data.metas.get(id) : undefined
-    const scene: Scene = {key: "", glyphs, marks, x: {label: "t (s)", log: true}, y: {label: m ? `|${m.y}| (${m.units[m.y]})` : "I (A)", log: true}}
+    const scene: Scene = {key: "", glyphs, marks, x: {label: m ? `${m.x} (${m.units[m.x]})` : "t (s)", log: m?.x === "t"}, y: {label: m ? `|${m.y}| (${m.units[m.y]})` : "I (A)", log: m?.y !== "V"}}
     scene.key = sceneKey(scene, app.dark, "trace" + title)
     await this.trace.render(scene, {dark: app.dark})
     const cell = (this.trace.el.parentElement as HTMLElement)

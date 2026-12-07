@@ -23,6 +23,18 @@ number the mockup's own requirements, so every test can say what it checks.
 | MK-EXT-02 | Linked table, curve and box plot | e2e step 6 |
 | MK-TDDB-01 | TDDB CVS: Weibull common β, per-lot offsets, acceleration models side by side, true values recovered | `tests/test_tddb.py` |
 | MK-TDDB-02 | JEDEC checks with clause numbers, marked provisional until milestone 0b | `tests/test_tddb.py`, e2e step 7 |
+| MK-TDDB-03 | TDDB CCS (time and charge to breakdown Qbd) and voltage ramps (VBD); modes never mixed | `tests/test_tddb.py`, `tests/test_reliability.py` |
+| MK-EM-01 | EM: resistance criterion or open, lognormal with common σ, Black's law with n and Ea fitted or fixed, JEP122H ranges, optional Jcrit, early failures, lifetime for N lines at a ppm target; true values recovered | `tests/test_reliability.py`, e2e step 7c |
+| MK-DEG-01 | Degradation profiles (HCI NMOS/PMOS, NBTI, PBTI, custom; BJT deferred), kinetics chosen by AIC, global master curve with device scatter, classic method for comparison, dual verdict (time to criterion, drift after mission), extrapolation flagged | `tests/test_reliability.py`, e2e step 7c |
+| MK-DEG-02 | BTI recovery per decade and measurement-delay correction (default on) | `tests/test_reliability.py` |
+| MK-NVM-01 | NVM endurance (states, window, odd/even, distributions, array map, fail bits, limit "not per JEDEC" when extrapolated) and retention (Arrhenius, time to criterion, cycled vs fresh); checks provisional | `tests/test_reliability.py` |
+| MK-DB-01 | Edit database: a tab per level, manual values override the source everywhere (graphs, filters, analyses), add column, fill down, set value, paste, CSV import/export, rules (expression, name pattern, lookup, wafer position, numbering) with a preview, one undo step per change, detail pane, linked selection | e2e step 7b; `test_workflows.py::test_script_endpoint_and_library_api` (manual attributes reach the server) |
+| MK-WF-01 | Workflow file: versioned, schema-validated (`paillasse-workflow/1`), typed input slots, parameters, steps (commands or scripts), adaptation rules, outputs | `tests/test_workflows.py` |
+| MK-WF-02 | Library: user folder, shared folder written only by administrators, reference workflows; immutable versions; forks; one implementation over the file-storage interface | `tests/test_workflows.py::test_library_versions_forks_and_shared` |
+| MK-WF-03 | Record (undone steps dropped, loads become slots), editor, Run as Bind / Adapt / Validate (dry run) / Run / Review, provenance and "Rerun exactly" | e2e step 7d; manual |
+| MK-WF-04 | Script console: Python in a sandboxed server process (syntax check, import whitelist, restricted builtins, CPU/memory/file limits, time limit) with the paillasse API; changes come back as undoable commands | `tests/test_workflows.py` (sandbox tests), e2e step 7d |
+| MK-WF-05 | Reference workflows "MOS Vt, SS, Ion per geometry" and "HCI qualification (JEDEC)" | `tests/test_workflows.py`, e2e step 7d |
+| MK-HELP-01 | English manual in the app: a page per window and command (F1 on the active window), getting started, a standards page per mechanism, examples and demos; every command documented, every link valid | `web/tests/help.test.ts`, e2e step 7c |
 | MK-WS-01 | Workspace save, close, reopen (also on a smaller screen); undo history kept (30 steps) | `tests/test_workspace.py::test_round_trip`, e2e step 8 |
 | MK-WS-02 | Crash during write-back leaves no corrupted workspace; nothing lost | `tests/test_workspace.py::test_crash_during_write_back_keeps_last_good_copy` |
 | MK-WS-03 | Leases: a second user opens read-only; private workspaces hidden; take-over by the same user | `tests/test_workspace.py`, e2e step 9 |
@@ -33,5 +45,6 @@ number the mockup's own requirements, so every test can say what it checks.
 ## Not in the mockup yet
 
 Step E checks that need a Windows PC: the offline check (network disconnected) and the clean-machine
-check. Later milestones of the full spec: Edit database, EM, HCI, BTI, NVM analyses (their mock data
-is generated already), process splits, mission profiles, workflows and live runs.
+check. Later milestones of the full spec: process splits, AC mission profiles (duty factors), BJT
+degradation, live runs streamed from test benches, and the JESD22-A117 / JESD47 review of the NVM
+checks.

@@ -206,3 +206,23 @@ def run_recipe(name: str, curve: dict, params: dict | None = None) -> Value:
     except Exception as e:  # a failure on one curve never fails the run
         return missing(f"error: {e}", op=op)
     return missing(f"unknown op {op}")
+
+
+def recipe_curves(recipe: str, metas: list[dict]) -> list[str]:
+    """The curves a recipe runs on, as the extraction window picks them: the recipe's
+    measurement, and per device the lowest (lin) or highest (sat) secondary value."""
+    need = RECIPES[recipe]["needs"]
+    ms = [m for m in metas if m["attrs"].get("meas") == need["meas"]]
+    sec = need.get("secondary")
+    if not sec:
+        return [m["id"] for m in ms]
+    by: dict[tuple, list] = {}
+    for m in ms:
+        a = m["attrs"]
+        k = (a.get("lot"), a.get("wafer"), a.get("die"), a.get("device"), a.get("release"))
+        try:
+            v = float(a.get(a.get("secondary") or "", 0) or 0)
+        except (TypeError, ValueError):
+            v = 0.0
+        by.setdefault(k, []).append((v, m["id"]))
+    return [(min if sec == "lin" else max)(l)[1] for l in by.values()]

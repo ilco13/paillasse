@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "paillasse-workflow/1",
+  "title": "Paillasse workflow",
+  "description": "A versioned workflow: typed input slots, parameters, steps (named commands or scripts), adaptation rules and outputs.",
+  "type": "object",
+  "required": ["schema", "name", "title", "version", "inputs", "params", "steps"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"enum": ["paillasse-workflow/1"]},
+    "name": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$", "description": "File name in the library, lower case."},
+    "title": {"type": "string", "minLength": 1, "maxLength": 120},
+    "version": {"type": "integer", "minimum": 1, "description": "Set by the library on save; versions are immutable."},
+    "description": {"type": "string"},
+    "author": {"type": "string"},
+    "created": {"type": "string"},
+    "forked_from": {"type": ["object", "null"], "properties": {"folder": {"type": "string"}, "owner": {"type": "string"}, "name": {"type": "string"}, "version": {"type": "integer"}}},
+    "tags": {"type": "array", "items": {"type": "string"}},
+    "inputs": {"type": "array", "items": {
+      "type": "object", "required": ["name", "kind"], "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string", "pattern": "^[A-Za-z_][\\w]*$"},
+        "kind": {"enum": ["load"]},
+        "label": {"type": "string"},
+        "needs": {"type": "object", "description": "What the bound data must contain: test_plan, meas (list), fields (list).",
+          "properties": {"test_plan": {"type": "string"}, "meas": {"type": "array", "items": {"type": "string"}}, "fields": {"type": "array", "items": {"type": "string"}}}},
+        "example": {"type": ["object", "null"], "description": "The recorded data query, offered when binding."}
+      }}},
+    "params": {"type": "array", "items": {
+      "type": "object", "required": ["name", "type"], "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string", "pattern": "^[A-Za-z_][\\w]*$"},
+        "type": {"enum": ["number", "text", "boolean", "choice"]},
+        "label": {"type": "string"}, "unit": {"type": "string"},
+        "default": {}, "choices": {"type": "array"}
+      }}},
+    "steps": {"type": "array", "minItems": 1, "items": {
+      "type": "object", "required": ["id"], "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string", "pattern": "^[A-Za-z_][\\w-]*$"},
+        "label": {"type": "string"},
+        "cmd": {"type": "string", "pattern": "^[a-z_]+(\\.[A-Za-z0-9_]+)+$"},
+        "args": {"type": "object"},
+        "script": {"type": "string"},
+        "enabled": {"type": "boolean"}
+      }}},
+    "adapt": {"type": "array", "items": {
+      "type": "object", "required": ["kind"], "additionalProperties": false,
+      "properties": {
+        "kind": {"enum": ["field_alias", "skip_if_empty", "param_from_data"]},
+        "field": {"type": "string"}, "alternatives": {"type": "array", "items": {"type": "string"}},
+        "step": {"type": "string"}, "param": {"type": "string"}, "expr": {"type": "string"}, "note": {"type": "string"}
+      }}},
+    "outputs": {"type": "array", "items": {
+      "type": "object", "required": ["kind"], "additionalProperties": false,
+      "properties": {"kind": {"enum": ["window", "report", "table"]}, "step": {"type": "string"}, "title": {"type": "string"}}}}
+  }
+}

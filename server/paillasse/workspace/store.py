@@ -101,7 +101,8 @@ class Handle:
 
     # -- metadata ------------------------------------------------------------
     def meta(self) -> dict:
-        return dict(self.conn.execute("SELECT key, value FROM meta").fetchall())
+        with self.lock:
+            return dict(self.conn.execute("SELECT key, value FROM meta").fetchall())
 
     def set_meta(self, key: str, value: str) -> None:
         self._check_write()
@@ -135,7 +136,8 @@ class Handle:
         self.dirty = True
 
     def curve_metas(self) -> list[dict]:
-        rows = self.conn.execute("SELECT id, load_id, attrs, units, x, y, names, n FROM curves").fetchall()
+        with self.lock:  # one connection serves the request threads: reads take the lock too
+            rows = self.conn.execute("SELECT id, load_id, attrs, units, x, y, names, n FROM curves").fetchall()
         return [{"id": r[0], "load_id": r[1], "attrs": json.loads(r[2]), "units": json.loads(r[3]), "x": r[4], "y": r[5],
                  "names": json.loads(r[6]), "n": r[7]} for r in rows]
 
@@ -143,7 +145,8 @@ class Handle:
         c = self.curves_cache.get(curve_id)
         if c:
             return c["arrays"]
-        rows = self.conn.execute("SELECT name, data FROM variables WHERE curve_id = ?", (curve_id,)).fetchall()
+        with self.lock:
+            rows = self.conn.execute("SELECT name, data FROM variables WHERE curve_id = ?", (curve_id,)).fetchall()
         if not rows:
             raise KeyError(f"curve {curve_id} not in workspace")
         arrs = {n: np.frombuffer(d, dtype="<f8").copy() for n, d in rows}
@@ -151,7 +154,8 @@ class Handle:
         return arrs
 
     def sources(self) -> list[dict]:
-        return [{"path": p, "hash": h, "first_loaded": t} for p, h, t in self.conn.execute("SELECT * FROM sources")]
+        with self.lock:
+            return [{"path": p, "hash": h, "first_loaded": t} for p, h, t in self.conn.execute("SELECT * FROM sources").fetchall()]
 
     # -- commands and state -----------------------------------------------------
     def sync(self, seq: int, commands: list[dict], state: dict | None) -> int:
@@ -171,13 +175,16 @@ class Handle:
         return self.last_seq
 
     def state(self) -> dict:
-        return {k: json.loads(v) for k, v in self.conn.execute("SELECT key, value FROM state").fetchall()}
+        with self.lock:
+            return {k: json.loads(v) for k, v in self.conn.execute("SELECT key, value FROM state").fetchall()}
 
     def commands(self) -> list[dict]:
-        return [json.loads(c) for (c,) in self.conn.execute("SELECT cmd FROM commands ORDER BY seq")]
+        with self.lock:
+            return [json.loads(c) for (c,) in self.conn.execute("SELECT cmd FROM commands ORDER BY seq").fetchall()]
 
     def max_seq(self) -> int:
-        row = self.conn.execute("SELECT MAX(seq) FROM commands").fetchone()
+        with self.lock:
+            row = self.conn.execute("SELECT MAX(seq) FROM commands").fetchone()
         return int(row[0] or 0)
 
     def changed_sources(self, data_root: Path) -> list[dict]:

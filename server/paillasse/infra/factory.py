@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 from ..config import Config
 from . import company, local
+from ..workflows.library import FileWorkflowLibrary
 
 REGISTRY = {
     "identity": {"local-proxy": local.LocalProxyIdentity, "portal-header": company.PortalHeaderIdentity},
@@ -27,6 +28,7 @@ class Infra:
     results: object
     geometry: object
     cache: object
+    workflows: object = None
 
 
 def build(cfg: Config, proxy_secret: str | None) -> Infra:
@@ -40,5 +42,8 @@ def build(cfg: Config, proxy_secret: str | None) -> Infra:
             raise ValueError(f"config: unknown implementation '{name}' for '{kind}' (choices: {', '.join(REGISTRY[kind])})")
         return cls(cfg, *extra)
 
-    return Infra(cfg, make("identity", proxy_secret), make("data_provider"), make("file_storage"),
-                 make("results_store"), make("wafer_geometry"), make("workspace_cache"))
+    infra = Infra(cfg, make("identity", proxy_secret), make("data_provider"), make("file_storage"),
+                  make("results_store"), make("wafer_geometry"), make("workspace_cache"))
+    # one library over the FileStorage interface, whichever storage the config chose
+    infra.workflows = FileWorkflowLibrary(infra.files, infra.identity)
+    return infra

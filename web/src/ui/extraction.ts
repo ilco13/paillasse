@@ -4,7 +4,7 @@
 
 import {Plot, type Scene, type Glyph} from "../graphs/adapter.ts"
 import {buildBox, buildCdf, quantiles, sceneKey} from "../graphs/build.ts"
-import {attr, bump, curveArrays, curveLabel, data, ensureArrays, filterIds, fmt, selection, setSelection, visibleIds} from "../data.ts"
+import {attr, attrOverrides, bump, curveArrays, curveLabel, data, ensureArrays, filterIds, fmt, selection, setSelection, visibleIds} from "../data.ts"
 import {store, newId, type ExtractionWin, type GraphWin} from "../store.ts"
 import {api} from "../api.ts"
 import {app, emit, type WinView} from "./app.ts"
@@ -97,7 +97,7 @@ export class ExtractionView implements WinView {
     this.status = "computing…"
     this.renderBar(w)
     try {
-      const r = await api(`ws/${data.session}/extract`, {recipe: w.recipe, ids: active, excluded_points: ex, params: w.params}, {job: `extract ${w.recipe}`})
+      const r = await api(`ws/${data.session}/extract`, {recipe: w.recipe, ids: active, excluded_points: ex, params: w.params, attrs: attrOverrides(active)}, {job: `extract ${w.recipe}`})
       if (this.sig !== sig) return
       const byId = new Map<string, Row>(r.rows.map((x: Row) => [x.id, x]))
       this.rows = ids.map(id => byId.get(id) ?? {id, value: null, reason: "excluded", kind: "excluded", method: {}, construction: [], excluded: true})
