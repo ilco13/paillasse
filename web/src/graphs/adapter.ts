@@ -277,7 +277,10 @@ export class Plot {
   /** PNG from the canvas (light theme by default for reports). */
   async png(): Promise<Blob | null> {
     if (!this.view) return null
-    return await this.view.export("png", true).to_blob()
+    // a plot in a hidden tab has no size: nothing to export (and BokehJS would wait for a paint)
+    if (!this.el.offsetWidth || !this.el.offsetHeight) return null
+    const timeout = new Promise<null>(r => setTimeout(() => r(null), 8000))
+    try { return await Promise.race([this.view.export("png", true).to_blob(), timeout]) } catch { return null }
   }
 
   dispose(full = true) {

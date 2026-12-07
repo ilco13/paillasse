@@ -349,7 +349,12 @@ async function exportReport() {
     if (!pick.get(w.id)?.checked) continue
     const v = app.views.get(w.id)
     if (!v?.png) continue
-    for (const img of await v.png()) {
+    // a window in a hidden tab is brought to the front so its plots have a size to draw at
+    const panel = app.dv?.getPanel(w.id)
+    if (panel && !panel.api.isVisible) { panel.api.setActive(); await new Promise(r => setTimeout(r, 600)); v.update() ; await new Promise(r => setTimeout(r, 400)) }
+    let imgs: {title: string; blob: Blob}[] = []
+    try { imgs = await v.png() } catch { toast(`${w.title}: no image for the report`, "warning") }
+    for (const img of imgs) {
       const name = `img${k++}.png`
       fd.append("images", img.blob, name)
       graphs.push({title: img.title, image: name, caption: w.kind === "graph" ? `${(w as GraphWin).y} vs ${(w as GraphWin).x}${(w as GraphWin).groupBy ? ` · group by ${(w as GraphWin).groupBy}` : ""}` : ""})
