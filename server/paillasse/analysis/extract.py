@@ -63,16 +63,19 @@ def subthreshold_slope(vg, i, window: int = 4, i_max: float | None = None) -> Va
     floor = float(np.median(np.sort(i)[:3]))
     lo = max(floor * 30, 1e-13)
     hi = i_max if i_max is not None else float(i.max()) / 30
-    best, best_k = None, None
     li = np.log10(np.maximum(i, 1e-30))
-    for k in range(vg.size - window + 1):
-        seg = slice(k, k + window)
-        if np.all(i[seg] > lo) and np.all(i[seg] < hi):
-            slope = np.polyfit(vg[seg], li[seg], 1)[0]
-            if slope > 0 and (best is None or slope > best):
-                best, best_k = slope, k
-    if best is None:
+    # least-squares slope of log10|Id| against Vg in every window at once
+    X = np.lib.stride_tricks.sliding_window_view(vg, window)
+    Y = np.lib.stride_tricks.sliding_window_view(li, window)
+    I = np.lib.stride_tricks.sliding_window_view(i, window)
+    xc = X - X.mean(axis=1, keepdims=True)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        slope = (xc * (Y - Y.mean(axis=1, keepdims=True))).sum(axis=1) / (xc * xc).sum(axis=1)
+    ok = (I > lo).all(axis=1) & (I < hi).all(axis=1) & np.isfinite(slope) & (slope > 0)
+    if not ok.any():
         return missing("no subthreshold region above the noise floor", op="ss")
+    best_k = int(np.argmax(np.where(ok, slope, -np.inf)))
+    best = float(slope[best_k])
     seg = slice(best_k, best_k + window)
     return Value(1000.0 / best, method={"op": "ss", "window": window, "Vg_from": float(vg[seg][0]),
                                          "Vg_to": float(vg[seg][-1]), "floor": floor},
@@ -156,24 +159,26 @@ def detect_event(x, y, criteria: list[dict], which: str = "first", direction: st
             with np.errstate(divide="ignore", invalid="ignore"):
                 ratio = a[1:] / np.maximum(a[:-1], 1e-300)
             up = kind == "jump_up"
-            cand = np.nonzero(ratio >= r if up else ratio <= 1 / r)[0] + 1
-            for k in cand:
-                ref = a[k - 1]
-                tail = a[k : k + pers]
-                if tail.size and (np.all(tail >= ref * r) if up else np.all(tail <= ref / r)):
-                    hits.append((int(k), kind, float(ratio[k - 1])))
-                    if which != "last":
-                        break
+            # the jump holds for `pers` points (fewer at the end of the record): the smallest
+            # (largest) value of the next points against the point before the jump
+            pad = np.concatenate([a, np.full(max(pers - 1, 0), np.inf if up else -np.inf)])
+            win = np.lib.stride_tricks.sliding_window_view(pad, max(pers, 1))[1:n]
+            held = win.min(axis=1) >= a[:-1] * r if up else win.max(axis=1) <= a[:-1] / r
+            cand = np.nonzero((ratio >= r if up else ratio <= 1 / r) & held)[0] + 1
+            for k in (cand if which == "last" else cand[:1]):
+                hits.append((int(k), kind, float(ratio[k - 1])))
         elif kind == "noise":
             w = int(c.get("window", 5))
             q = float(c.get("ratio", 4.0))
             la = np.log10(np.maximum(a, 1e-300))
             base = np.std(np.diff(la[: 2 * w])) + 1e-6
-            for k in range(2 * w, n):
-                s = np.std(np.diff(la[k - w : k + 1]))
-                if s > q * base and s > 0.05:
-                    hits.append((k, kind, float(s / base)))
-                    break
+            dl = np.diff(la)
+            if n > 2 * w and dl.size >= w:
+                # spread of the last w steps of log|I| ending at each point k (k >= 2w), all at once
+                sd = np.lib.stride_tricks.sliding_window_view(dl, w).std(axis=1)[w:]
+                ks = np.nonzero((sd > q * base) & (sd > 0.05))[0]
+                for j in (ks if which == "last" else ks[:1]):
+                    hits.append((int(j + 2 * w), kind, float(sd[j] / base)))
         elif kind == "slope":
             d = np.diff(np.log10(np.maximum(a, 1e-300))) / np.maximum(np.diff(np.log10(np.maximum(np.abs(x), 1e-300))), 1e-12)
             idx = np.nonzero(np.abs(d) > c.get("min_slope", 10.0))[0]

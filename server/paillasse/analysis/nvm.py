@@ -156,7 +156,9 @@ def _fit_retention(rs, o, z):
         k = np.exp(lk - ea * ix)
         return v0[cidx] - sign * a * np.log10(1 + k * t)
 
-    v0 = [float(np.max(v[cidx == i])) if sign > 0 else float(np.min(v[cidx == i])) for i in range(len(cells))]
+    v0a = np.full(len(cells), -np.inf if sign > 0 else np.inf)
+    (np.maximum if sign > 0 else np.minimum).at(v0a, cidx, v)  # per cell, in one pass
+    v0 = v0a.tolist()
     best = None
     for lk0 in (-8, -4, 0, 2):
         x0 = np.array([0.3, lk0] + ([1.0] if fit_ea else []) + v0)

@@ -180,19 +180,21 @@ def analyse(curves: list[dict], profiles: dict, jedec: dict, options: dict) -> d
     # every stress point after the reference point; weights from the measurement noise (estimated from
     # second differences) plus a relative term; each device has its own time shift u_i (random effect)
     floor = 0.02 * dc
-    P = []
+    blocks = []
     sec = []
-    for k, d in enumerate(devs):
+    for k, d in enumerate(devs):  # one block of rows per device, built with numpy
         m = d["t"] > d["t_ref"]
-        for t_, D_ in zip(d["t"][m], d["D"][m]):
-            P.append((d["g"], d["V"], d["T"], t_, D_, d["t_ref"], k))
+        nm = int(m.sum())
+        if nm:
+            blocks.append(np.column_stack([np.full(nm, d["g"], float), np.full(nm, d["V"], float), np.full(nm, d["T"], float),
+                                           d["t"][m], d["D"][m], np.full(nm, d["t_ref"], float), np.full(nm, k, float)]))
         if d["D"].size >= 3:
             sec.append(np.abs(np.diff(d["D"], 2)))
+    P = np.concatenate(blocks) if blocks else np.zeros((0, 7))
     if len(P) < 5:
         return {"error": "too few drift points", "devices": len(devs)}
     noise = 1.4826 * float(np.median(np.concatenate(sec))) / math.sqrt(6) if sec else 0.0
     noise = max(noise, 1e-3 * dc)
-    P = np.array(P, float)
     G, V, T, t, D, tref, dev_i = (P[:, i] for i in range(7))
     gi = G.astype(int)
     di = dev_i.astype(int)

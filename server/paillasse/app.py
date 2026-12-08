@@ -285,10 +285,10 @@ def create_app(cfg: Config, proxy_secret: str | None, web_dist: Path | None = No
         h = handle(request, session)
         ids = (await request.json())["ids"]
         index, chunks, off = [], [], 0
+        many = await run_in_threadpool(h.arrays_many, ids)
         for cid in ids:
-            try:
-                arrs = h.arrays(cid)
-            except KeyError:
+            arrs = many.get(cid)
+            if arrs is None:
                 continue
             for name, a in arrs.items():
                 a = np.ascontiguousarray(a, dtype="<f8")
@@ -303,13 +303,14 @@ def create_app(cfg: Config, proxy_secret: str | None, web_dist: Path | None = No
     def get_curves(h, ids: list[str], excluded_points: dict, xname=None, yname=None, filt=None, attrs: dict | None = None):
         """Curves of the workspace with their excluded points removed; `attrs` are the Edit database
         values (manual attributes and overrides) sent by the client, which take precedence."""
-        metas = {m["id"]: m for m in h.curve_metas()} if not hasattr(h, "_metas") else h._metas
+        metas = h.metas_by_id()
+        many = h.arrays_many([cid for cid in ids if cid in metas])
         out = []
         for cid in ids:
             m = metas.get(cid)
-            if not m:
+            if not m or cid not in many:
                 continue
-            arrs = h.arrays(cid)
+            arrs = many[cid]
             x = xname or m["x"]
             y = yname or m["y"]
             if x not in arrs or y not in arrs:
@@ -469,7 +470,7 @@ def create_app(cfg: Config, proxy_secret: str | None, web_dist: Path | None = No
         attrs = b.get("attrs") or {}
         excl = b.get("excluded_points") or {}
         jed = cfg.config_json("jedec_defaults.json")
-        metas = {m["id"]: m for m in h.curve_metas()}
+        metas = h.metas_by_id()
 
         def rpc(method: str, a: dict):
             if method == "curves":
@@ -550,10 +551,13 @@ def create_app(cfg: Config, proxy_secret: str | None, web_dist: Path | None = No
     pending_wb: set = set()
 
     def schedule_write_back(h, delay: float = 1.0):
-        """Write back at most once per `delay` seconds per workspace, and always on close."""
+        """Write back at most once per `delay` seconds per workspace, and always on close. A large
+        workspace waits longer (ten times its last write-back), so copying it never takes more than
+        a tenth of the time; the commands are safe meanwhile in the working copy and the browser."""
         if h.session in pending_wb:
             return
         pending_wb.add(h.session)
+        delay = max(delay, min(60.0, 10 * getattr(h, "write_s", 0.0)))
 
         async def later():
             await asyncio.sleep(delay)

@@ -120,6 +120,31 @@ def value_at(x, y, x0: float, xmode="auto", ymode="auto") -> Value:
     return Value(v, kind="interpolated", method=method)
 
 
+def crossings(x, y, y0, xm="lin", ym="lin"):
+    """Every crossing of y = y0, in sweep order, vectorised: (x of each crossing, measured flag,
+    x mode and y mode used for each)."""
+    s = np.sign(y - y0)  # a sign change in y is a sign change in log y too (both points positive)
+    zero = s == 0
+    cross = np.zeros(y.size, bool)
+    cross[1:] = s[:-1] * s[1:] < 0
+    k = np.nonzero(zero | cross)[0]
+    measured = zero[k]
+    kb = np.maximum(k, 1)
+    xa, xb, ya, yb = x[kb - 1], x[kb], y[kb - 1], y[kb]
+    lx = (xm == "log") & (xa > 0) & (xb > 0)
+    ly = (ym == "log") & (ya > 0) & (yb > 0) & (y0 > 0)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        T = lambda v, lg: np.where(lg, np.log10(np.where(lg, v, 1.0)), v)
+        t = (T(np.full(k.size, y0, float), ly) - T(ya, ly)) / (T(yb, ly) - T(ya, ly))
+        t = np.where(yb == ya, 0.0, t)
+        xv = T(xa, lx) + t * (T(xb, lx) - T(xa, lx))
+        xv = np.where(lx, 10.0 ** xv, xv)
+    xv = np.where(measured, x[k], xv)
+    xmode = np.where(measured, xm, np.where(lx, "log", "lin"))
+    ymode = np.where(measured, ym, np.where(ly, "log", "lin"))
+    return xv, measured, xmode, ymode
+
+
 def x_at(x, y, y0: float, which: str = "first", near: float | None = None, xmode="auto", ymode="auto") -> Value:
     """x where the curve crosses y = y0, in sweep order."""
     x, y = clean(x, y)
@@ -127,27 +152,17 @@ def x_at(x, y, y0: float, which: str = "first", near: float | None = None, xmode
         return missing("too few points")
     xm, ym = scale_modes(x, y, xmode, ymode)
     method = {"op": "x_at", "y": y0, "which": which, "xmode": xm, "ymode": ym}
-    s = np.sign(y - y0)  # a sign change in y is a sign change in log y too (both points positive)
-    zero = np.nonzero(s == 0)[0]
-    cross = np.nonzero(s[:-1] * s[1:] < 0)[0] + 1
-    ks = sorted([(int(k), "measured") for k in zero] + [(int(k), "interpolated") for k in cross])
-    if not ks:
+    xv, measured, xmo, ymo = crossings(x, y, y0, xm, ym)
+    if not xv.size:
         return missing("no crossing", **method)
-    hits = []
-    for k, kind in ks:
-        if kind == "measured":
-            hits.append((float(x[k]), kind, xm, ym))
-        else:
-            xv, pxm, pym = crossing(y0, x[k - 1], x[k], y[k - 1], y[k], xm, ym)
-            hits.append((xv, kind, pxm, pym))
     if which == "last":
-        h = hits[-1]
+        i = xv.size - 1
     elif which == "nearest" and near is not None:
-        h = min(hits, key=lambda h: abs(h[0] - near))
+        i = int(np.argmin(np.abs(xv - near)))
     else:
-        h = hits[0]
-    method.update(n_crossings=len(hits), xmode=h[2], ymode=h[3])
-    return Value(h[0], kind=h[1], method=method)
+        i = 0
+    method.update(n_crossings=int(xv.size), xmode=str(xmo[i]), ymode=str(ymo[i]))
+    return Value(float(xv[i]), kind="measured" if measured[i] else "interpolated", method=method)
 
 
 def derivative(x, y) -> np.ndarray:

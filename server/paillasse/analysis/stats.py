@@ -167,31 +167,31 @@ def fit(d: LifeData, dist: str = "weibull", accel: str | None = None, vref: floa
 
 
 def lr_shape_ci(ft: Fit, level=0.95, n_grid=41):
-    """Profile-likelihood interval for the shape parameter."""
+    """Profile-likelihood interval for the shape parameter: where the profile log-likelihood drops
+    by chi2(1)/2. Each profile point re-fits the other parameters from the nearest point already
+    fitted (warm start), and the edges are found by Brent's method rather than a fixed bisection."""
     crit = stats.chi2.ppf(level, 1) / 2
-    ng = len(ft.data.groups)
     base = ft.nll
+    fitted: dict[float, np.ndarray] = {float(ft.theta[0]): ft.theta[1:]}
 
     def prof(log_s):
+        start = fitted[min(fitted, key=lambda k: abs(k - log_s))]
+
         def f(rest):
             return negloglik(np.concatenate([[log_s], rest]), ft.data, ft.dist, ft.accel, ft.vref)
-        r = optimize.minimize(f, ft.theta[1:], method="BFGS")
-        return r.fun - base
+        r = optimize.minimize(f, start, method="BFGS", options={"gtol": 1e-6})
+        fitted[float(log_s)] = r.x
+        return r.fun - base - crit
 
     def edge(direction):
         lo, hi = ft.theta[0], ft.theta[0] + direction * 0.05
-        while prof(hi) < crit and abs(hi - lo) < 5:
-            hi = ft.theta[0] + 2 * (hi - ft.theta[0])
-        for _ in range(30):
-            mid = (lo + hi) / 2
-            if prof(mid) < crit:
-                lo = mid
-            else:
-                hi = mid
-        return (lo + hi) / 2
+        while prof(hi) < 0 and abs(hi - lo) < 5:
+            lo, hi = hi, ft.theta[0] + 2 * (hi - ft.theta[0])
+        if prof(hi) < 0:
+            return hi
+        return optimize.brentq(prof, lo, hi, xtol=1e-5) if lo != ft.theta[0] or prof(lo) < 0 else lo
 
     a, b = edge(-1), edge(+1)
-    _ = ng
     if ft.dist == "weibull":
         return math.exp(-b), math.exp(-a)
     return math.exp(a), math.exp(b)
@@ -200,18 +200,14 @@ def lr_shape_ci(ft: Fit, level=0.95, n_grid=41):
 def plotting_positions(t: np.ndarray, failed: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Failure times and their cumulative probability (Kaplan-Meier, mid-step), for probability plots."""
     o = np.argsort(t, kind="stable")
-    t, failed = t[o], failed[o]
+    t, failed = np.asarray(t, float)[o], np.asarray(failed, bool)[o]
     n = t.size
-    s = 1.0
-    xs, fs = [], []
-    for i in range(n):
-        at_risk = n - i
-        if failed[i]:
-            s_new = s * (at_risk - 1) / at_risk
-            xs.append(t[i])
-            fs.append(1 - (s + s_new) / 2)
-            s = s_new
-    return np.array(xs), np.array(fs)
+    at_risk = n - np.arange(n)
+    factor = np.where(failed, (at_risk - 1) / at_risk, 1.0)
+    after = np.cumprod(factor)  # survival just after each point
+    before = np.concatenate([[1.0], after[:-1]])
+    F = 1 - (before + after) / 2
+    return t[failed], F[failed]
 
 
 def weibit(F):
@@ -329,10 +325,7 @@ def benjamini_hochberg(p: list[float]) -> list[float]:
     if n == 0:
         return []
     o = np.argsort(p)
+    stepped = p[o] * n / np.arange(1, n + 1)
     adj = np.empty(n)
-    prev = 1.0
-    for rank in range(n, 0, -1):
-        i = o[rank - 1]
-        prev = min(prev, p[i] * n / rank)
-        adj[i] = prev
+    adj[o] = np.minimum(np.minimum.accumulate(stepped[::-1])[::-1], 1.0)
     return adj.tolist()

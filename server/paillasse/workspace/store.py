@@ -95,6 +95,9 @@ class Handle:
     curves_cache: dict = field(default_factory=dict)  # id -> {meta, arrays}
     dirty: bool = False
     last_seq: int = 0
+    _metas: list | None = None  # curve_metas, parsed once (invalidated when curves are added)
+    _metas_by_id: dict | None = None
+    write_s: float = 0.0  # how long the last write-back took
 
     @property
     def key(self) -> str:
@@ -134,13 +137,40 @@ class Handle:
                 if cv.source.get("file"):
                     self.conn.execute("INSERT OR IGNORE INTO sources VALUES (?,?,?)", (cv.source["file"], cv.source["hash"], now))
                 self.curves_cache[cv.id] = {"meta": m, "arrays": {k: np.asarray(v, float) for k, v in cv.arrays.items()}}
+            self._metas = self._metas_by_id = None
         self.dirty = True
 
     def curve_metas(self) -> list[dict]:
+        """Every curve's metadata. Parsed from the database once, then served from memory until
+        curves are added (callers must not modify the dictionaries)."""
         with self.lock:  # one connection serves the request threads: reads take the lock too
-            rows = self.conn.execute("SELECT id, load_id, attrs, units, x, y, names, n FROM curves").fetchall()
-        return [{"id": r[0], "load_id": r[1], "attrs": json.loads(r[2]), "units": json.loads(r[3]), "x": r[4], "y": r[5],
-                 "names": json.loads(r[6]), "n": r[7]} for r in rows]
+            if self._metas is None:
+                rows = self.conn.execute("SELECT id, load_id, attrs, units, x, y, names, n FROM curves").fetchall()
+                self._metas = [{"id": r[0], "load_id": r[1], "attrs": json.loads(r[2]), "units": json.loads(r[3]), "x": r[4],
+                                "y": r[5], "names": json.loads(r[6]), "n": r[7]} for r in rows]
+                self._metas_by_id = {m["id"]: m for m in self._metas}
+            return self._metas
+
+    def metas_by_id(self) -> dict[str, dict]:
+        self.curve_metas()
+        return self._metas_by_id  # type: ignore[return-value]
+
+    def arrays_many(self, ids: list[str]) -> dict[str, dict[str, np.ndarray]]:
+        """Arrays of many curves: those not in memory are read in batches of 500, not one query each."""
+        out = {cid: self.curves_cache[cid]["arrays"] for cid in ids if cid in self.curves_cache}
+        todo = [cid for cid in dict.fromkeys(ids) if cid not in out]
+        for i in range(0, len(todo), 500):
+            chunk = todo[i:i + 500]
+            with self.lock:
+                rows = self.conn.execute(f"SELECT curve_id, name, data FROM variables WHERE curve_id IN ({','.join('?' * len(chunk))})",
+                                         chunk).fetchall()
+            got: dict[str, dict] = {}
+            for cid, name, d in rows:
+                got.setdefault(cid, {})[name] = np.frombuffer(d, dtype="<f8").copy()
+            for cid, arrs in got.items():
+                self.curves_cache[cid] = {"arrays": arrs}
+                out[cid] = arrs
+        return out
 
     def arrays(self, curve_id: str) -> dict[str, np.ndarray]:
         c = self.curves_cache.get(curve_id)
@@ -311,6 +341,7 @@ class WorkspaceManager:
     def write_back(self, h: Handle) -> None:
         if h.readonly or not h.dirty:
             return
+        t0 = time.perf_counter()
         with h.lock:
             h.conn.commit()
             tmp = h.work_path.with_name(h.work_path.name + ".snap")
@@ -321,6 +352,7 @@ class WorkspaceManager:
             tmp.unlink(missing_ok=True)
             h.dirty = False
         self.index(h)
+        h.write_s = time.perf_counter() - t0
 
     def index(self, h: Handle) -> None:
         state = h.state()

@@ -60,6 +60,42 @@ def _py(v):
     return v
 
 
+def float32_as_written(raw: np.ndarray) -> np.ndarray:
+    """float32 values as the decimals they were written from (0.1, not 0.100000001), as float64.
+
+    The same result as float(str(v)) (numpy's shortest round-trip decimal), vectorised: for each
+    value the fewest significant digits (1 to 9) whose decimal comes back to the same float32.
+    round(v·10^p)/10^p is exact only while 10^p is (|p| <= 22); a value that needs a larger power
+    before it is decided (beyond about 1e22 or below 1e-14 with many digits) takes the exact,
+    slow path."""
+    raw = np.asarray(raw, dtype=np.float32)
+    v = raw.astype("f8")
+    out = v.copy()
+    todo = np.nonzero(np.isfinite(v) & (v != 0))[0]
+    slow: list[np.ndarray] = []
+    if todo.size:
+        e = np.floor(np.log10(np.abs(v[todo]))).astype(int)
+        for k in range(1, 10):
+            if not todo.size:
+                break
+            p = k - 1 - e
+            far = np.abs(p) > 22
+            if far.any():
+                slow.append(todo[far])
+                todo, e, p = todo[~far], e[~far], p[~far]
+            x = v[todo]
+            sc = 10.0 ** np.abs(p)
+            r = np.where(p >= 0, np.round(x * sc) / sc, np.round(x / sc) * sc)
+            hit = r.astype(np.float32) == raw[todo]
+            out[todo[hit]] = r[hit]
+            todo, e = todo[~hit], e[~hit]
+        slow.append(todo)
+    rest = np.concatenate(slow) if slow else np.zeros(0, int)
+    if rest.size:
+        out[rest] = raw[rest].astype(str).astype("f8")
+    return out
+
+
 def file_hash(path: Path, _cache: dict = {}) -> str:
     st = path.stat()
     key = (str(path), st.st_size, st.st_mtime_ns)
@@ -211,7 +247,7 @@ class Hdf5Reader:
                 unit = _py(ds.attrs.get("unit", ""))
                 raw = np.asarray(ds[()])
                 # float32 values are read as the decimal they were written from (0.1, not 0.100000001)
-                data = raw.astype(str).astype("f8") if raw.dtype == np.float32 else raw.astype("f8")
+                data = float32_as_written(raw) if raw.dtype == np.float32 else raw.astype("f8")
                 cu = CANONICAL_UNITS.get(name)
                 if cu and unit != cu and (unit, cu) in UNIT_SCALE:
                     attrs.setdefault("converted_units", "")

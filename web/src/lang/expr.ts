@@ -267,11 +267,14 @@ export function gradient(y: Float64Array, x: Float64Array): Float64Array {
 }
 
 function smooth(y: Float64Array, n: number): Float64Array {
-  const o = new Float64Array(y.length), h = Math.max(1, Math.floor(n / 2))
-  for (let i = 0; i < y.length; i++) {
-    let s = 0, c = 0
-    for (let j = Math.max(0, i - h); j <= Math.min(y.length - 1, i + h); j++) if (Number.isFinite(y[j])) { s += y[j]; c++ }
-    o[i] = c ? s / c : NaN
+  // moving average over finite points, with running sums: O(points), whatever the window
+  const N = y.length, o = new Float64Array(N), h = Math.max(1, Math.floor(n / 2))
+  const s = new Float64Array(N + 1), c = new Float64Array(N + 1)
+  for (let i = 0; i < N; i++) { const f = Number.isFinite(y[i]); s[i + 1] = s[i] + (f ? y[i] : 0); c[i + 1] = c[i] + (f ? 1 : 0) }
+  for (let i = 0; i < N; i++) {
+    const a = Math.max(0, i - h), b = Math.min(N - 1, i + h) + 1
+    const k = c[b] - c[a]
+    o[i] = k ? (s[b] - s[a]) / k : NaN
   }
   return o
 }
@@ -358,7 +361,8 @@ export function evaluate(n: Node, ctx: EvalCtx): Val {
           // align on x
           const xr = o.array(o.xname), xh = ctx.array(ctx.xname)
           if (!xr || !xh) throw new Missing("reference curve has no x")
-          return map1(xh, xv => { try { return valueAt(xr, ref, xv) } catch { return NaN } })
+          const pr = prepareCurve(xr, ref) // sorted once, not once per point
+          return map1(xh, xv => interpAt(pr, xv))
         }
         return ref
       }
