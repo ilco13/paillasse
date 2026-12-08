@@ -93,3 +93,9 @@ Requirement coverage: [docs/spec/requirements.md](docs/spec/requirements.md).
 ```
 python scripts/make_bundle.py           # dist/paillasse-<version>-win_amd64.zip (embedded Python 3.13)
 ```
+
+## License
+
+Apache License 2.0: anyone may use, fork, change and redistribute the code, also in other
+products, provided they keep the license and the [NOTICE](NOTICE) and say what they changed.
+See [LICENSE](LICENSE). Dependencies keep their own (permissive) licenses.
