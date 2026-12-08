@@ -1,5 +1,7 @@
 // Graph window: XY, box plot, cumulative distribution or wafer map, built from its settings.
 
+import type {PicturePart} from "./picture.ts"
+import {prefs} from "../prefs.ts"
 import {Plot} from "../graphs/adapter.ts"
 import {build, geometryCache, type Built} from "../graphs/build.ts"
 import {data, ensureArrays, fmt, selection, setSelection} from "../data.ts"
@@ -144,6 +146,13 @@ export class GraphView implements WinView {
     return out
   }
 
+  pictureParts(): PicturePart[] {
+    const w = this.win
+    // a dark screen exported in the light theme: the scenes built for the light theme
+    const light = w && app.dark && prefs.export.theme === "light" ? build(w, false).scenes : null
+    return this.plots.map((plot, i) => ({plot, label: this.boxes[i]?.firstChild?.textContent || undefined, lightScene: light?.[i]?.scene}))
+  }
+
   dispose() { for (const p of this.plots) p.dispose(); this.plots = [] }
   focusTarget() { return this.body }
 }
@@ -155,7 +164,7 @@ export function newGraphWin(type: GraphWin["type"], layerSel: string, defaults: 
     layers: [{id: newId("L"), selection: layerSel, label: layerSel || "all", visible: true}],
     x: "Vg", y: "abs(Id)", y2: "", filter: "", secondary: "", groupBy: "",
     colourBy: "", lineBy: "", markerBy: "", panelsBy: "", xlog: false, ylog: false, y2log: false,
-    excludedStyle: "grey", prob: "normal", stat: "median", legend: "top_left", marks: [],
+    excludedStyle: prefs.excludedStyle, prob: "normal", stat: "median", legend: prefs.legend, marks: [],
   }
   return {...base, ...defaults, id, kind: "graph", type}
 }

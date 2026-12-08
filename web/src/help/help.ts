@@ -14,7 +14,7 @@ const RAW = import.meta.glob("./pages/*.md", {query: "?raw", import: "default", 
 
 /** Table of contents: group → page ids, in reading order. */
 export const CONTENTS: [string, string[]][] = [
-  ["Start here", ["index", "getting-started", "screen", "glossary"]],
+  ["Start here", ["index", "getting-started", "screen", "preferences", "glossary"]],
   ["Workspaces and data", ["workspaces", "data-selector", "data-browser", "language", "database"]],
   ["Graphs and selection", ["graph", "selection", "inspector"]],
   ["Analyses", ["cleaning", "extraction", "tddb", "em", "degradation", "nvm", "jedec"]],

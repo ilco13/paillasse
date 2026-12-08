@@ -1,6 +1,7 @@
 // What is loaded in the browser: curve metadata, arrays (cached by curve id), cleaning flags,
 // extracted values, and the shared selection. Graphs, tables and the inspector read from here.
 
+import {onPrefs, prefs, SEQUENTIAL} from "./prefs.ts"
 import {fetchArrays} from "./api.ts"
 import {evaluate, parseExpr, unitOf, Missing, type EvalCtx, type Node, type Val} from "./lang/expr.ts"
 import {matches, safeFilter} from "./lang/filter.ts"
@@ -286,10 +287,21 @@ export function clearSelection() { setSelection([], null, "") }
 
 // ------------------------------------------------------------------ palettes
 
-// Colour-blind safe categorical palette (Okabe–Ito, then Tol muted)
-export const CATEGORICAL = ["#0072B2", "#E69F00", "#009E73", "#CC79A7", "#56B4E9", "#D55E00", "#F0E442", "#000000",
-  "#332288", "#88CCEE", "#44AA99", "#117733", "#999933", "#DDCC77", "#CC6677", "#882255", "#AA4499"]
-export const VIRIDIS = ["#440154", "#482878", "#3E4989", "#31688E", "#26828E", "#1F9E89", "#35B779", "#6DCD59", "#B4DE2C", "#FDE725"]
+// The categorical colour order and the numeric colour scale come from the user preferences
+// (Edit › Preferences); the default is colour-blind safe (Okabe–Ito, then Tol muted). The arrays
+// are updated in place, so every module reading them follows a change.
+export const CATEGORICAL = [...prefs.palette]
+export const VIRIDIS = [...(SEQUENTIAL[prefs.sequential] ?? SEQUENTIAL.viridis)]
+onPrefs(p => {
+  CATEGORICAL.splice(0, CATEGORICAL.length, ...p.palette)
+  VIRIDIS.splice(0, VIRIDIS.length, ...(SEQUENTIAL[p.sequential] ?? SEQUENTIAL.viridis))
+})
+
+/** The colour of category number i, unless the preferences fix a colour for that value. */
+export function catColour(i: number, value?: unknown): string {
+  const f = value !== undefined && value !== null ? prefs.fixedColours[String(value)] : undefined
+  return f ?? CATEGORICAL[((i % CATEGORICAL.length) + CATEGORICAL.length) % CATEGORICAL.length]
+}
 export const DASHES: [string, number[]][] = [["solid", []], ["dashed", [6, 4]], ["dotted", [2, 3]], ["dashdot", [6, 3, 2, 3]], ["long", [12, 4]]]
 export const MARKERS = ["circle", "square", "triangle", "diamond", "inverted_triangle", "plus", "star", "hex"]
 
@@ -321,7 +333,7 @@ export function styleMap(values: any[], forceCat = false): StyleMap {
   return {kind: "cat", values: distinct, of: v => idx.get(String(v)) ?? -1}
 }
 
-export function fmt(v: any, digits = 4): string {
+export function fmt(v: any, digits = prefs.digits): string {
   if (v === null || v === undefined) return "—"
   if (typeof v === "number") {
     if (!Number.isFinite(v)) return "—"

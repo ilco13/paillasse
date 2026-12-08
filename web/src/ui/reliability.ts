@@ -4,7 +4,7 @@
 
 import {Plot, type Glyph, type Scene} from "../graphs/adapter.ts"
 import {probit, sceneKey} from "../graphs/build.ts"
-import {CATEGORICAL, MARKERS, attr, attrOverrides, curveLabel, data, ensureArrays, filterIds, fmt, selection, setSelection, visibleIds} from "../data.ts"
+import {catColour, CATEGORICAL, MARKERS, attr, attrOverrides, curveLabel, data, ensureArrays, filterIds, fmt, selection, setSelection, visibleIds} from "../data.ts"
 import {store, newId, type LifeWin} from "../store.ts"
 import {api} from "../api.ts"
 import {app, emit, type WinView} from "./app.ts"
@@ -61,7 +61,7 @@ function checksBlock(el: HTMLElement, checks: any[]) {
   for (const c of checks ?? []) el.append(h("div", {class: "check"}, h("span", {class: `st ${c.status}`}, c.status),
     h("span", {}, c.text, c.clause ? h("span", {class: "muted"}, ` — ${c.clause}${c.provisional ? " (provisional)" : ""}`) : "")))
 }
-function lotColour(lots: string[], l: string) { return CATEGORICAL[Math.max(lots.indexOf(l), 0) % CATEGORICAL.length] }
+function lotColour(lots: string[], l: string) { return catColour(Math.max(lots.indexOf(l), 0), l) }
 const PROB = [0.001, 0.01, 0.05, 0.1, 0.2, 0.5, 0.8, 0.9, 0.99, 0.999]
 
 // ------------------------------------------------------------------ EM
@@ -457,6 +457,8 @@ export class LifeView implements WinView {
     if (!pk) return
     setSelection(idx.map(i => pk[i]?.curve).filter(Boolean), null, this.id, op)
   }
+
+  pictureParts() { return [this.a, this.b].map(plot => ({plot})) }
 
   async png() {
     const out: {title: string; blob: Blob}[] = []

@@ -21,6 +21,9 @@ import {editorDialog, libraryDialog, openConsole, runsDialog, saveSessionAsWorkf
 import type {DbLevel} from "../store.ts"
 import {findAnalyses, workspaceDialog, wsMetaSet, type OpenFn} from "./workspaces.ts"
 import {ExtractionView} from "./extraction.ts"
+import {preferencesDialog, savePref} from "./preferences.ts"
+import {composeSvg, copyPicture, svgToPng} from "./picture.ts"
+import {prefs} from "../prefs.ts"
 
 const needWs = () => !!app.ws
 const canEdit = () => !!app.ws && !app.ws.readonly
@@ -61,6 +64,8 @@ export function registerUiCommands(openWs: OpenFn, closeWs: () => Promise<void>,
     await wsMetaSet({private: a.value ? "1" : "0"}); app.ws!.private = a.value; emit("ws")
   }})
   C({name: "report.export", label: "Export PowerPoint report…", menu: "File", key: "Ctrl+P", enabled: needWs, run: () => exportReport()})
+  C({name: "graph.export_svg", label: "Export graph as SVG…", menu: "File", enabled: () => !!pictureWin(), run: () => exportPicture("svg")})
+  C({name: "graph.export_png", label: "Export graph as PNG…", menu: "File", enabled: () => !!pictureWin(), run: () => exportPicture("png")})
   C({name: "report.export_graphs", label: "Export graphs to PowerPoint…", menu: "File", enabled: needWs, run: () => exportGraphs()})
   C({name: "workspace.close", label: "Close workspace", menu: "File", enabled: needWs, run: () => closeWs()})
   C({name: "app.quit", label: "Quit Paillasse", menu: "File", run: async () => {
@@ -83,6 +88,7 @@ export function registerUiCommands(openWs: OpenFn, closeWs: () => Promise<void>,
     toast(`Selection mode: ${selection.mode}`); emit("selection")
   }})
   C({name: "selection.copy", label: "Copy values", key: "Ctrl+C", run: () => copyValues()})
+  C({name: "graph.copy", label: "Copy graph (picture)", menu: "Edit", key: "Ctrl+Shift+C", enabled: () => !!pictureWin(), run: () => copyGraph()})
   // Analysis
   // Edit (undo and redo are in the title bar)
   C({name: "db.edit", label: "Edit database…", menu: "Edit", enabled: canEdit, run: (a?: {level?: DbLevel}) => openDatabase(a?.level)})
@@ -134,7 +140,7 @@ export function registerUiCommands(openWs: OpenFn, closeWs: () => Promise<void>,
     store.dispatch("window.set", {id: a.id, patch})
   }})
   // Window
-  C({name: "window.mdi", label: "Floating windows (MDI mode) on/off", menu: "Window", run: () => { setMdi(!mdi.on); toast(mdi.on ? "MDI mode: windows float over the desktop" : "Docked mode: windows are tiled") }})
+  C({name: "window.mdi", label: "Floating windows (MDI mode) on/off", menu: "Window", run: () => { setMdi(!mdi.on); savePref({mdi: mdi.on}); toast(mdi.on ? "MDI mode: windows float over the desktop" : "Docked mode: windows are tiled") }})
   C({name: "window.cascade", label: "Cascade windows (floating)", menu: "Window", run: () => cascade()})
   C({name: "window.restore_minimised", label: "Restore minimised windows", menu: "Window", enabled: () => minimisedGroups.size > 0, run: () => restoreAllMinimised()})
   C({name: "window.tile", label: "Tile windows (docked)", menu: "Window", run: () => { for (const id of store.doc.order) dockWindow(id, false); tile() }})
@@ -153,7 +159,8 @@ export function registerUiCommands(openWs: OpenFn, closeWs: () => Promise<void>,
   C({name: "view.inspector", label: "Show/hide inspector", menu: "View", key: "Ctrl+J", run: () => toggleFixed("inspector")})
   C({name: "view.sidebar_side", label: "Move side bar to the other side", run: () => moveFixed("sidebar")})
   C({name: "view.inspector_side", label: "Move inspector to the other side", run: () => moveFixed("inspector")})
-  C({name: "view.theme", label: "Dark / light theme", menu: "View", run: () => setTheme(!app.dark)})
+  C({name: "view.theme", label: "Dark / light theme", menu: "View", run: () => { setTheme(!app.dark); savePref({theme: app.dark ? "dark" : "light"}) }})
+  C({name: "edit.preferences", label: "Preferences…", menu: "Edit", key: "Ctrl+,", run: () => preferencesDialog()})
   C({name: "view.palette", label: "Command palette…", menu: "View", key: "Ctrl+K", run: () => palette()})
   C({name: "view.notifications", label: "Notifications…", menu: "View", run: () => notificationsDialog()})
   C({name: "view.search", label: "Search loaded data", menu: "View", key: "Ctrl+F", run: () => {
@@ -413,6 +420,52 @@ async function windowImages(w: Win, large: boolean): Promise<{title: string; blo
     if (front && front !== panel) front.api.setActive()
     again()
   }
+}
+
+// ------------------------------------------------------------------ pictures: copy, SVG, PNG
+
+/** The window a picture is taken of: the active window (the last one clicked), when it has plots. */
+export function pictureWin(): Win | null {
+  const w = activeWin()
+  if (w && app.views.get(w.id)?.pictureParts) return w
+  return null
+}
+
+/** The window's picture, as composeSvg makes it. A minimised window or one in a hidden tab is
+ * shown for the picture, then put back. */
+async function windowSvg(w: Win) {
+  const v = app.views.get(w.id)
+  if (!v?.pictureParts) return null
+  const again = unminimise(w.id)
+  const panel = app.dv?.getPanel(w.id)
+  const front = app.dv?.activePanel
+  try {
+    if (panel && !panel.api.isVisible) { panel.api.setActive(); await new Promise(r => setTimeout(r, 600)); v.update(); await new Promise(r => setTimeout(r, 400)) }
+    return await composeSvg(v.pictureParts())
+  } finally {
+    if (front && front !== panel) front.api.setActive()
+    again()
+  }
+}
+
+const fileName = (w: Win, ext: string) => `${(w.title || "graph").replace(/[\\/:*?"<>|]+/g, "_").trim() || "graph"}.${ext}`
+
+function copyGraph() {
+  const w = pictureWin()
+  if (!w) return toast("Select a graph window first", "warning")
+  const what = prefs.export.clipboard === "both" ? "PNG and SVG" : prefs.export.clipboard.toUpperCase()
+  copyPicture(() => windowSvg(w))
+    .then(() => toast(`Graph copied (${what}${prefs.export.clipboard !== "svg" ? `, ${prefs.export.dpi} dpi` : ""}): paste it in PowerPoint, Word…`))
+    .catch(e => toast(`Not copied: ${e.message}`, "error"))
+}
+
+async function exportPicture(kind: "svg" | "png") {
+  const w = pictureWin()
+  if (!w) return toast("Select a graph window first", "warning")
+  const pic = await windowSvg(w)
+  if (!pic) return toast(`${w.title}: no plot to export`, "warning")
+  if (kind === "svg") download(new Blob([pic.svg], {type: "image/svg+xml"}), fileName(w, "svg"))
+  else download(await svgToPng(pic), fileName(w, "png"))
 }
 
 /** File › Export graphs to PowerPoint: one slide per graph, the slide's title being the graph's. */

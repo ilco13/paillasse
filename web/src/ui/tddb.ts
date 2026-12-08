@@ -4,7 +4,7 @@
 
 import {Plot, type Glyph, type Scene} from "../graphs/adapter.ts"
 import {probit, sceneKey} from "../graphs/build.ts"
-import {CATEGORICAL, MARKERS, attrOverrides, curveLabel, data, ensureArrays, filterIds, fmt, selection, setSelection, visibleIds} from "../data.ts"
+import {catColour, MARKERS, attrOverrides, curveLabel, data, ensureArrays, filterIds, fmt, selection, setSelection, visibleIds} from "../data.ts"
 import {store, newId, type TddbWin} from "../store.ts"
 import {api} from "../api.ts"
 import {app, emit, type WinView} from "./app.ts"
@@ -146,7 +146,7 @@ export class TddbView implements WinView {
       const lots = [...new Set(r.plot.map((p: any) => p.lot))] as string[]
       const volts = [...new Set(r.plot.map((p: any) => p.V))] as number[]
       r.plot.forEach((p: any, i: number) => {
-        const col = CATEGORICAL[lots.indexOf(p.lot) % CATEGORICAL.length]
+        const col = catColour(lots.indexOf(p.lot), p.lot)
         const mk = MARKERS[volts.indexOf(p.V) % MARKERS.length]
         const sel = p.ids.map((id: string) => selection.curves.has(id))
         glyphs.push({id: `p${i}`, type: "scatter", data: {x: p.t, y: p.W, label: p.ids.map(curveLabel), size: sel.map((s: boolean) => s ? 11 : 6),
@@ -208,6 +208,8 @@ export class TddbView implements WinView {
     if (!pk) return
     setSelection(idx.map(i => pk[i]?.curve).filter(Boolean), null, this.id, op)
   }
+
+  pictureParts() { return [this.weibull, this.trace].map(plot => ({plot})) }
 
   async png() {
     const out: {title: string; blob: Blob}[] = []

@@ -1,5 +1,6 @@
 // Application context: dockview desktop, theme, active window, cursor, workspace, panels.
 
+import type {PicturePart} from "./picture.ts"
 import {createDockview, themeDark, themeLight, type DockviewApi, type IContentRenderer} from "dockview"
 import {store, type Win} from "../store.ts"
 import type {Sync, SyncState} from "../api.ts"
@@ -9,6 +10,8 @@ export interface WinView {
   element: HTMLElement
   update(): void
   png?(): Promise<{title: string; blob: Blob}[]>
+  /** the plots of the window, for Copy graph and SVG / PNG export */
+  pictureParts?(): PicturePart[]
   dispose(): void
   focusTarget?(): HTMLElement | null
 }

@@ -45,7 +45,7 @@ input.err, .field.err input { border-color: var(--err); }
 .dropdown { position: relative; display: inline-block; }
 
 /* desktop (dockview) */
-#desktop { position: relative; min-height: 0; overflow: hidden; }
+#desktop { position: relative; min-height: 0; overflow: hidden; isolation: isolate; } /* floating windows (z-index 999 + 2n, growing as they are raised) stay under the menus and dialogs */
 #desktop .dv-root { height: 100%; }
 .mdi-bar { position: absolute; left: 8px; bottom: 6px; z-index: 2000; display: flex; flex-wrap: wrap; gap: 4px; max-width: calc(100% - 16px); }
 .mdi-bar button { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; box-shadow: 0 2px 8px rgba(0, 0, 0, .2); }
@@ -295,3 +295,17 @@ kbd { font-family: var(--mono); font-size: 11px; border: 1px solid var(--line); 
 .ds-meas { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @container (max-width: 700px) { .ds-meas { display: none; } }
 @media (max-width: 800px) { .ds-file { grid-template-columns: auto 1fr auto; } .ds-tags, .ds-meas, .ds-set { display: none; } }
+
+/* Edit › Preferences */
+.prefs-dialog .body { max-height: 72vh; overflow: auto; min-width: 640px; }
+.prefs h3 { margin: 14px 0 6px; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted, #6b7280); }
+.prefs h3:first-child { margin-top: 0; }
+.pref-row { display: grid; grid-template-columns: 210px auto; align-items: center; gap: 2px 10px; margin: 5px 0; }
+.pref-row .pref-help { grid-column: 2; font-size: 11px; }
+.pal-list, .fixed-list { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.pal-item { display: inline-flex; align-items: center; gap: 1px; border: 1px solid var(--line, #d0d4da); border-radius: 4px; padding: 1px 2px; }
+.pal-item .pal-n { font-size: 10px; color: var(--muted, #6b7280); min-width: 1.2em; text-align: right; }
+.pal-item input[type=color], .fixed-item input[type=color] { width: 26px; height: 20px; padding: 0; border: none; background: none; }
+.fixed-item { display: inline-flex; gap: 3px; align-items: center; }
+button.mini { padding: 0 5px; font-size: 11px; line-height: 18px; min-width: 0; }
+.prefs-dialog .foot { display: flex; gap: 6px; }

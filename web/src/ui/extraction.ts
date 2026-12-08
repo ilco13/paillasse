@@ -240,6 +240,8 @@ export class ExtractionView implements WinView {
     setSelection([id], new Map([[id, new Set(idx)]]), this.id + "curve")
   }
 
+  pictureParts() { return [this.curvePlot, this.boxPlot, this.cdfPlot].map(plot => ({plot})) }
+
   async png() {
     const out: {title: string; blob: Blob}[] = []
     const w = this.win

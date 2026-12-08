@@ -6,11 +6,12 @@ import {parseGroupBy, safeFilter, type GroupBy} from "../lang/filter.ts"
 import {label as exprLabel, LangError} from "../lang/expr.ts"
 import {store, type GraphWin, type Doc} from "../store.ts"
 import {
-  attr, CATEGORICAL, curveArrays, curveLabel, DASHES, data, evalOn, filterIds, fmt, lerpColour, MARKERS, scalarOf, selection,
+  attr, catColour, CATEGORICAL, curveArrays, curveLabel, DASHES, data, evalOn, filterIds, fmt, lerpColour, MARKERS, scalarOf, selection,
   styleMap, unitFor, visibleIds, VIRIDIS, type StyleMap,
 } from "../data.ts"
 import type {Glyph, Scene} from "./adapter.ts"
 import {aggregate} from "../lang/interp.ts"
+import {prefs} from "../prefs.ts"
 
 export {aggregate}
 
@@ -85,7 +86,7 @@ function colourFor(sm: StyleMap | null, v: any, fallback: string) {
   if (!sm) return fallback
   const t = sm.of(v)
   if (sm.kind === "num") return typeof t === "number" && t >= 0 ? lerpColour(t) : "#999"
-  return (t as number) >= 0 ? CATEGORICAL[(t as number) % CATEGORICAL.length] : "#999"
+  return (t as number) >= 0 ? catColour(t as number, v) : "#999"
 }
 
 export function quantiles(v: number[]) {
@@ -191,7 +192,7 @@ export function buildXY(w: GraphWin, dark: boolean, doc: Doc = store.doc): Built
       b.xs.push(u.x); b.ys.push(u.y); b.ys2.push(u.y2)
       b.color.push(excl ? "#9aa0a6" : colourFor(cmap, cv, CATEGORICAL[0]))
       b.alpha.push(excl ? 0.35 : faint ? 0.18 : anySel && !sel ? 0.3 : 0.9)
-      b.width.push(sel ? 3 : 1.3)
+      b.width.push(sel ? Math.max(3, prefs.lineWidth + 1.7) : prefs.lineWidth)
       b.label.push(g.unit.length ? u.key : curveLabel(id))
       buckets.set(bkey, b)
     }
@@ -246,7 +247,7 @@ export function buildXY(w: GraphWin, dark: boolean, doc: Doc = store.doc): Built
       for (let i = 0; i < u.x.length; i++) {
         const sp = selection.points.get(u.pt[i].curve)?.has(u.pt[i].point)
         px.push(u.x[i]); py.push(u.y[i]); pc.push(sp ? "#d62728" : col); pm.push(mk)
-        pa.push(sp ? 1 : mmap ? 0.8 : 0); ps.push(sp ? 8 : mmap ? 6 : 5); plab.push(curveLabel(u.pt[i].curve)); pk.push(u.pt[i])
+        pa.push(sp ? 1 : mmap ? 0.8 : 0); ps.push(sp ? prefs.markerSize + 2 : mmap ? prefs.markerSize : 5); plab.push(curveLabel(u.pt[i].curve)); pk.push(u.pt[i])
       }
     }
     // points excluded inside curves: grey crosses
@@ -353,7 +354,7 @@ export function buildBox(w: GraphWin, dark: boolean, doc: Doc = store.doc): Buil
     if (!us.length) return
     const xc = ci + (si - (subs.length - 1) / 2) * width
     const kept = us.filter(u => !u.excluded).map(u => u.value)
-    const col = subs.length > 1 ? CATEGORICAL[(smap.of(s) as number) % CATEGORICAL.length] : CATEGORICAL[0]
+    const col = subs.length > 1 ? catColour(smap.of(s) as number, s) : catColour(0)
     if (kept.length) {
       const q = quantiles(kept)
       const iqr = q.q3 - q.q1
@@ -368,7 +369,7 @@ export function buildBox(w: GraphWin, dark: boolean, doc: Doc = store.doc): Buil
       const sel = u.ids.some(i => selection.curves.has(i))
       pts.x.push(xc + (rnd() - 0.5) * width * 0.6); pts.y.push(u.value)
       pts.color.push(u.excluded ? "#9aa0a6" : sel ? "#d62728" : col)
-      pts.alpha.push(u.excluded ? 0.5 : 0.85); pts.size.push(sel ? 9 : 6)
+      pts.alpha.push(u.excluded ? 0.5 : 0.85); pts.size.push(sel ? prefs.markerSize + 3 : prefs.markerSize)
       pts.label.push(g.unit.length ? u.key : curveLabel(u.ids[0]))
       pk.push({curve: u.ids.join(","), point: -1})
     }
@@ -403,14 +404,14 @@ export function buildCdf(w: GraphWin, dark: boolean, doc: Doc = store.doc): Buil
   groups.forEach((grp, gi) => {
     const us = units.filter(u => (u.sub ? `${u.group} · ${u.sub}` : u.group) === grp && !(u.excluded && w.excludedStyle === "hide"))
     const kept = us.filter(u => !u.excluded && (!xlog || u.value > 0)).sort((a, b) => a.value - b.value)
-    const col = CATEGORICAL[(gm.of(grp) as number) % CATEGORICAL.length]
+    const col = catColour(gm.of(grp) as number, grp)
     const n = kept.length
     const d = {x: [] as number[], y: [] as number[], color: [] as string[], size: [] as number[], label: [] as string[]}
     const pk: {curve: string; point: number}[] = []
     kept.forEach((u, i) => {
       const F = (i + 1 - 0.3) / (n + 0.4) // Bernard
       const sel = u.ids.some(x => selection.curves.has(x))
-      d.x.push(u.value); d.y.push(tr(F)); d.color.push(sel ? "#d62728" : col); d.size.push(sel ? 9 : 6)
+      d.x.push(u.value); d.y.push(tr(F)); d.color.push(sel ? "#d62728" : col); d.size.push(sel ? prefs.markerSize + 3 : prefs.markerSize)
       d.label.push(g.unit.length ? u.key : curveLabel(u.ids[0])); pk.push({curve: u.ids.join(","), point: -1})
     })
     for (const u of us.filter(u => u.excluded)) {

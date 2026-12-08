@@ -83,6 +83,7 @@ export class Plot {
   ro: ResizeObserver
   y2map: {y: [number, number]; y2: [number, number]; ylog: boolean; y2log: boolean} | null = null
   building: Promise<void> | null = null
+  lastScene: Scene | null = null
 
   constructor(el: HTMLElement, handlers: Handlers, theme: Theme) {
     this.el = el
@@ -106,6 +107,7 @@ export class Plot {
 
   async render(scene: Scene, theme: Theme) {
     if (this.building) await this.building
+    this.lastScene = scene
     const themeChanged = theme.dark !== this.theme.dark
     this.theme = theme
     if (scene.key === this.key && this.fig && !themeChanged) {
@@ -281,6 +283,28 @@ export class Plot {
     if (!this.el.offsetWidth || !this.el.offsetHeight) return null
     const timeout = new Promise<null>(r => setTimeout(() => r(null), 8000))
     try { return await Promise.race([this.view.export("png", true).to_blob(), timeout]) } catch { return null }
+  }
+
+  /** The plot as SVG markup (BokehJS's SVG backend: vector, no eval). With `light`, a plot shown
+   * in the dark theme is drawn again in the light theme for the picture, then put back. */
+  async svg(opts: {light?: boolean; transparent?: boolean; lightScene?: Scene} = {}): Promise<{svg: string; width: number; height: number} | null> {
+    if (this.building) await this.building
+    if (!this.view || !this.el.offsetWidth || !this.el.offsetHeight) return null
+    const theme = this.theme, shown = this.lastScene
+    const swap = !!opts.light && theme.dark && shown
+    // the scene built for the light theme when the caller has one (box medians, outlines…)
+    if (swap) { this.key = ""; await this.render(opts.lightScene ?? shown!, {dark: false}) }
+    const fig = this.fig
+    const alpha = [fig.background_fill_alpha, fig.border_fill_alpha]
+    try {
+      if (opts.transparent) { fig.background_fill_alpha = 0; fig.border_fill_alpha = 0 }
+      const layer = this.view.export("svg", false)
+      const svg = await (await layer.to_blob()).text()
+      return {svg, width: layer.bbox?.width ?? this.el.offsetWidth, height: layer.bbox?.height ?? this.el.offsetHeight}
+    } finally {
+      if (opts.transparent) { fig.background_fill_alpha = alpha[0]; fig.border_fill_alpha = alpha[1] }
+      if (swap) { this.key = ""; await this.render(shown!, theme) }
+    }
   }
 
   dispose(full = true) {

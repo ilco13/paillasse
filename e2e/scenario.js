@@ -348,6 +348,59 @@ function assert(c, msg) { if (!c) throw new Error("assertion failed: " + msg) }
   await p.click(`.mdi-bar [data-minimised="${gA}"]`)
   await p.waitForSelector(".mdi-bar", {state: "detached"})
   assert(await p.locator(`[data-window="${gA}"]`).isVisible(), "restored from the bar")
+
+  step("7g", "Edit › Preferences saved as JSON (colour order, resolution); Copy graph to the clipboard; export as SVG and PNG")
+  await p.click("[data-menu=Edit]"); await p.click("[data-cmd='edit.preferences']")
+  await p.selectOption(".dialog [data-pref=palette-preset]", "Black first (print)")
+  await p.fill(".dialog [data-pref='export.dpi']", "192"); await p.press(".dialog [data-pref='export.dpi']", "Tab")
+  await p.selectOption(".dialog [data-pref='export.clipboard']", "both")
+  await p.click(".dialog [data-pref=save]"); await idle()
+  const saved = await p.evaluate(() => fetch("api/preferences").then(r => r.json()))
+  assert(saved.palette[0] === "#000000" && saved.export.dpi === 192 && saved.version === 1, "preferences.json: " + JSON.stringify(saved).slice(0, 200))
+  // the new colour order is used at once: graph A's first lot... its curves are now black
+  await p.waitForFunction(id => {
+    const v = window.__paillasseData.app.views.get(id)
+    const ss = [...v.plots[0].sources.values()].map(s => s.data.color).filter(Boolean).flat()
+    return ss.includes("#000000")
+  }, gA)
+  await p.evaluate(id => window.__paillasseData.app.dv.getPanel(id).api.setActive(), gA)
+  await p.waitForFunction(id => window.__paillasseData.app.activeWin === id, gA)
+  await ctx.grantPermissions(["clipboard-read", "clipboard-write"])
+  await p.click("[data-menu=Edit]"); await p.click("[data-cmd='graph.copy']")
+  await p.waitForFunction(() => /Graph copied|Not copied/.test(document.body.innerText), null, {timeout: 30000})
+  const copied = await p.evaluate(async () => {
+    if (/Not copied/.test(document.body.innerText)) return {error: document.body.innerText.match(/Not copied[^\n]*/)[0]}
+    const out = {}
+    for (const it of await navigator.clipboard.read()) for (const t of it.types) {
+      const b = await it.getType(t)
+      if (t === "image/png") { const u = new Uint8Array(await b.arrayBuffer()); const dv = new DataView(u.buffer); out[t] = [dv.getUint32(16), dv.getUint32(20)] }
+      else out[t] = (await b.text()).slice(0, 80)
+    }
+    return out
+  })
+  assert(copied["image/png"] && copied["image/png"][0] > 1000, "clipboard PNG at 192 dpi (twice the screen size): " + JSON.stringify(copied))
+  assert(!copied["image/svg+xml"] || /<svg|<\?xml/.test(copied["image/svg+xml"]), "clipboard SVG: " + JSON.stringify(copied))
+  const svgDl = p.waitForEvent("download")
+  await p.click("[data-menu=File]"); await p.click("[data-cmd='graph.export_svg']")
+  const svgFile = await svgDl
+  assert(svgFile.suggestedFilename() === "Slide A_ Id–Vg.svg", "SVG file name " + svgFile.suggestedFilename())
+  await svgFile.saveAs(`${OUT}/graph.svg`)
+  const svgText = require("fs").readFileSync(`${OUT}/graph.svg`, "utf8")
+  const svgW = +svgText.match(/<svg[^>]*\swidth="(\d+)"/)[1]
+  assert(/<path|<line|<polyline/.test(svgText) && svgText.includes("Vg") && svgW > 300, "a vector picture with its axis labels, " + svgW + " px wide")
+  const pngDl = p.waitForEvent("download")
+  await p.click("[data-menu=File]"); await p.click("[data-cmd='graph.export_png']")
+  const pngFile = await pngDl
+  await pngFile.saveAs(`${OUT}/graph.png`)
+  const png = require("fs").readFileSync(`${OUT}/graph.png`)
+  const pngW = png.readUInt32BE(16), phys = png.indexOf("pHYs")
+  assert(pngW === svgW * 2, `PNG at 192 dpi is twice the SVG width: ${pngW} vs ${svgW}`)
+  assert(phys > 0 && Math.round(png.readUInt32BE(phys + 4) * 0.0254) === 192, "the PNG records 192 dpi")
+  // back to the defaults for the rest of the scenario
+  await p.evaluate(() => fetch("api/preferences", {method: "POST", headers: {"Content-Type": "application/json"}, body: "{}"}))
+  await p.click("[data-menu=Edit]"); await p.click("[data-cmd='edit.preferences']")
+  await p.click(".dialog [data-pref=reset]"); await p.click(".dialog [data-pref=save]"); await idle()
+
   for (const id of [gA, gB]) await p.evaluate(id => window.__paillasse.dispatch("window.close", {id}), id)
 
   step(8, "report, close, reopen on a smaller screen")

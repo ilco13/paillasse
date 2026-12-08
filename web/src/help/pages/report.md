@@ -21,3 +21,13 @@ With **Draw each graph at full size** (on by default), each docked window is max
 
 {{command:report.export}}
 {{command:report.export_graphs}}
+
+## One graph: copy, SVG, PNG {#pictures}
+
+**Edit › Copy graph** ([[Ctrl+Shift+C]]) puts the active window's graph on the clipboard, ready to paste in PowerPoint, Word or an e-mail. **File › Export graph as SVG…** saves it as a vector file (sharp at any size, editable in Inkscape or PowerPoint: *Convert to shape*), and **File › Export graph as PNG…** as a picture.
+
+The picture holds every plot of the window as on screen: panels side by side with their titles, the extraction window's curve, box plot and distribution, the Weibull plot and the detector trace. A minimised window, or one in a hidden tab, is drawn too. Its resolution, width, colours (light theme by default), background and what Copy puts on the clipboard are set in [Preferences](preferences#pictures).
+
+{{command:graph.copy}}
+{{command:graph.export_svg}}
+{{command:graph.export_png}}

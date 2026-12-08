@@ -95,6 +95,41 @@ def create_app(cfg: Config, proxy_secret: str | None, web_dist: Path | None = No
             asyncio.get_running_loop().call_later(0.3, cb)
         return {"ok": True}
 
+    # ------------------------------------------------------------ user preferences (View › Preferences)
+    PREFS_MAX = 64_000
+
+    def prefs_path(user: str) -> Path:
+        return infra.files.user_dir(user) / "preferences.json"
+
+    @app.get("/api/preferences")
+    def get_prefs(request: Request):
+        """The user's preferences.json, or {} (the browser fills in the defaults)."""
+        p = prefs_path(user_of(request))
+        try:
+            v = json.loads(p.read_text("utf-8")) if p.exists() else {}
+        except (OSError, ValueError) as e:  # a damaged file: defaults, and say so in the log
+            log.warning("preferences of %s unreadable (%s): defaults used", user_of(request), e)
+            return {}
+        return v if isinstance(v, dict) else {}
+
+    @app.post("/api/preferences")
+    async def set_prefs(request: Request):
+        raw = await request.body()
+        if len(raw) > PREFS_MAX:
+            raise HTTPException(413, "preferences larger than 64 kB")
+        try:
+            v = json.loads(raw)
+        except ValueError:
+            raise HTTPException(400, "preferences must be JSON")
+        if not isinstance(v, dict):
+            raise HTTPException(400, "preferences must be a JSON object")
+        dst = prefs_path(user_of(request))
+        tmp = dst.with_name(dst.name + ".new")
+        tmp.write_text(json.dumps(v, indent=2, ensure_ascii=False), "utf-8")
+        infra.files.atomic_write(tmp, dst)  # never half-written
+        tmp.unlink(missing_ok=True)
+        return {"ok": True}
+
     @app.post("/api/client-error")
     async def client_error(request: Request):
         body = await request.json()

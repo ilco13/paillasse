@@ -1,4 +1,5 @@
 """HTTP API through the identity check, as the proxy calls it (REQ-IT, REQ-API)."""
+import json
 
 import pytest
 from fastapi.testclient import TestClient
@@ -104,3 +105,17 @@ def test_graphs_powerpoint_one_slide_per_graph(client):
     a = pics[0][0]
     assert abs(a.width / a.height - 2.0) < 0.01 and a.width > prs.slide_width * 0.8  # one graph fills the slide, not distorted
     assert len({(p.left, p.top) for p in pics[1]}) == 9  # a 3 × 3 grid
+
+
+def test_preferences_saved_as_json_per_user(client, cfg):
+    """View › Preferences: one preferences.json per user, in the user's folder."""
+    assert client.get("/api/preferences", headers=H).json() == {}
+    prefs = {"version": 1, "palette": ["#000000", "#E69F00"], "export": {"dpi": 300}}
+    assert client.post("/api/preferences", json=prefs, headers=H).json() == {"ok": True}
+    assert client.get("/api/preferences", headers=H).json() == prefs
+    f = cfg.users_dir / "alice" / "preferences.json"
+    assert json.loads(f.read_text("utf-8")) == prefs
+    assert client.post("/api/preferences", json=[1, 2], headers=H).status_code == 400
+    assert client.post("/api/preferences", content=b"x" * 70_000, headers={**H, "Content-Type": "application/json"}).status_code == 413
+    f.write_text("{broken", "utf-8")  # a damaged file gives the defaults, never an error
+    assert client.get("/api/preferences", headers=H).json() == {}

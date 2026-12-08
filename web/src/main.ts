@@ -1,5 +1,6 @@
 // Entry point: session → desktop → workspace. Wires the store, sync, views and status bar.
 
+import {loadPrefs, onPrefs} from "./prefs.ts"
 import "dockview/dist/styles/dockview.css"
 import "./style.css"
 import {api, ApiError, jobs, Sync} from "./api.ts"
@@ -7,7 +8,7 @@ import {addMetas, data, ensureArrays, resetData, selection, visibleIds} from "./
 import {emptyDoc, registry, store} from "./store.ts"
 import {recordLog, recorder} from "./workflows/engine.ts"
 import {ConsoleView} from "./ui/workflows.ts"
-import {addFixedPanels, app, emit, initDesktop, restoreLayout, setTheme, syncPanels} from "./ui/app.ts"
+import {addFixedPanels, app, emit, initDesktop, mdi, restoreLayout, setMdi, setTheme, syncPanels} from "./ui/app.ts"
 import {buildMenubar, buildStatusbar, buildTitleTools, installShortcuts, registerUiCommands} from "./ui/commands.ts"
 import {confirmDialog, h, notifyListeners, reportClientError, toast} from "./ui/dom.ts"
 import {ExtractionView, loadRecipes} from "./ui/extraction.ts"
@@ -110,7 +111,14 @@ async function boot() {
   const s = await api("session")
   app.user = s.user; app.admin = s.admin; app.version = s.version
   store.user = s.user
-  setTheme(localStorage.getItem("paillasse:theme") === "dark")
+  setTheme(localStorage.getItem("paillasse:theme") === "dark") // first paint; the preferences decide below
+  onPrefs((p, before) => {
+    if ((p.theme === "dark") !== app.dark) setTheme(p.theme === "dark")
+    if (p.mdi !== mdi.on && app.dv) setMdi(p.mdi)
+    else mdi.on = p.mdi
+    if (JSON.stringify(p) !== JSON.stringify(before)) for (const v of app.views.values()) v.update()
+  })
+  await loadPrefs(() => api("preferences"))
   document.title = `Paillasse — ${s.user}`
   await loadRecipes()
 
