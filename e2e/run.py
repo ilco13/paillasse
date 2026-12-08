@@ -39,8 +39,11 @@ def main() -> int:
                 s.bind(("127.0.0.1", port + 1)); break
             except OSError:
                 port = free_port()
+    backend = free_port()
+    while backend in (port, port + 1):  # the backend must not take bob's proxy port
+        backend = free_port()
     cmd = [sys.executable, str(ROOT / "start-paillasse.py"), "start", "--data-root", str(root), "--user", "alice", "--user", "bob",
-           "--no-browser", "--port", str(port), "--backend-port", str(free_port())]
+           "--no-browser", "--port", str(port), "--backend-port", str(backend)]
     srv = subprocess.Popen(cmd, cwd=ROOT)
     url = f"https://localhost:{port}/"
     try:
