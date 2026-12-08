@@ -1,6 +1,6 @@
 # Commands
 
-Everything you do in Paillasse is a **named command**: menus, buttons, keys, the command palette ([[Ctrl+K]]), workflows and tests all call the same commands. **Document commands** change the workspace: they are undoable ([[Ctrl+Z]]), saved and synced; **actions** open dialogs, windows or run jobs, and then call document commands.
+Everything you do in Paillasse is a **named command**: menus, buttons, keys, the command palette ([[Ctrl+K]]), workflows and tests all call the same commands. **Document commands** change the workspace: they are undoable ([[Ctrl+Z]]), saved and synced (a command copies only what it changes, and the sync sends only that change); **actions** open dialogs, windows or run jobs, and then call document commands.
 
 Each command below says where to find it. **Try it** runs a menu command now.
 

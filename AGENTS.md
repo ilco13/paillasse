@@ -10,7 +10,9 @@
   the WebGL backend (its shader compiler uses eval). Vite must keep class names (`esbuild.keepNames`):
   BokehJS derives CSS classes from them.
 - Every user action is a named command (`web/src/store.ts`, `web/src/ui/commands.ts`); document
-  commands are undoable and synced to the workspace over the WebSocket.
+  commands are undoable and synced to the workspace over the WebSocket. A command changes a
+  copy-on-write draft (`web/src/draft.ts`): change it in place, never `structuredClone` it or keep
+  its objects after the command; the undo patch and the sync patch come from what it touched.
 - Undo/redo (`web/src/history.ts`): every change to the document is a document command defined in
   `web/src/store.ts` (`apply`), and one undo step stored as a difference. The document is frozen:
   never change `store.doc` in place. A new document command needs an example in

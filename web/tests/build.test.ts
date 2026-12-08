@@ -3,7 +3,7 @@ import {test} from "node:test"
 import assert from "node:assert/strict"
 import {data, bump} from "../src/data.ts"
 import {store} from "../src/store.ts"
-import {build} from "../src/graphs/build.ts"
+import {build, graphTables} from "../src/graphs/build.ts"
 
 function setup() {
   const doc: any = structuredClone(store.doc)
@@ -56,4 +56,29 @@ test("decimated points stand for the points merged into them", () => {
   const all = new Set<string>()
   for (let i = 0; i < pk.length; i++) { const p = pk.at(i)!; for (const q of [p, ...(p.more ?? [])]) all.add(`${q.curve}:${q.point}`) }
   assert.equal(all.size, 800)
+})
+
+test("graph data for Excel: points as drawn, a wide table on a shared x, the selection, values per unit", () => {
+  setup()
+  const t = graphTables(win, store.doc)
+  assert.deepEqual(t.map(x => x.name), ["Points", "Wide", "Curves"])
+  const pts = t[0]
+  assert.equal(pts.rows.length, 10)
+  const yi = pts.columns.indexOf("Id*2")
+  assert.ok(yi > 0, pts.columns.join(","))
+  assert.equal(pts.rows[7][yi], 12) // c1, point 2: 3 x 2 x 2
+  assert.deepEqual(t[1].rows[2], [2, 6, 12])
+  // selected points of one curve only
+  const sel = graphTables(win, store.doc, new Set(["c1"]), new Map([["c1", new Set([0, 4])]]))
+  assert.deepEqual(sel[0].rows.map(r => r[pts.columns.indexOf("point")]), [0, 4])
+  assert.equal(sel.length, 2, "one curve: no wide table")
+  // box plot: one value per curve and statistics per group
+  const box = graphTables({...win, type: "box", y: "max(Id)", groupBy: "lot"}, store.doc)
+  assert.deepEqual(box.map(x => x.name), ["Values", "Statistics"])
+  assert.deepEqual(box[0].rows.map(r => r[box[0].columns.indexOf("max(Id)")] as number).sort((a, b) => a - b), [5, 10])
+  assert.equal(box[1].rows[0][1], 2)
+  // distribution: rank, plotting position and scale value
+  const cdf = graphTables({...win, type: "cdf", y: "max(Id)"}, store.doc)
+  const F = cdf[0].columns.indexOf("F (Bernard)")
+  assert.ok(Math.abs((cdf[0].rows[0][F] as number) - 0.7 / 2.4) < 1e-12)
 })

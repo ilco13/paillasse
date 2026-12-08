@@ -114,14 +114,14 @@ def test_undo_history_saved_step_by_step(infra):
     h = wm.open_ws("alice", "hist", "alice", False)
     # an older workspace kept whole documents: they go once the new form is stored
     h.sync(1, [{"seq": 1}], {"doc": {"v": 0}, "undo": [{"doc": {}, "label": "x"}], "redo": []})
-    assert h.sync(2, [{"seq": 2}], {"doc": {"v": 1}}, {"from": 0, "steps": [_step(i) for i in range(500)], "n": 500, "pos": 500}) == (2, True)
+    assert h.sync(2, [{"seq": 2}], {"doc": {"v": 1}}, {"from": 0, "steps": [_step(i) for i in range(500)], "n": 500, "pos": 500})[:2] == (2, True)
     assert "undo" not in h.state() and "redo" not in h.state()
     # a new command after three undos replaces the three redoable steps
     assert h.sync(3, [{"seq": 3}], None, {"from": 497, "steps": [_step(900)], "n": 498, "pos": 498})[1]
     # only the position changes (undo, redo)
     assert h.sync(4, [{"seq": 4}], None, {"from": 498, "steps": [], "n": 498, "pos": 400})[1]
     # a delta that would leave a gap is refused and changes nothing
-    assert h.sync(5, [{"seq": 5}], None, {"from": 600, "steps": [_step(1)], "n": 601, "pos": 601}) == (5, False)
+    assert h.sync(5, [{"seq": 5}], None, {"from": 600, "steps": [_step(1)], "n": 601, "pos": 601})[:2] == (5, False)
     with pytest.raises(ValueError):
         h.sync(6, [], None, {"from": 0, "steps": [_step(1)], "n": 5, "pos": 0})
     wm.close(h.session)
@@ -130,3 +130,31 @@ def test_undo_history_saved_step_by_step(infra):
     assert len(st["history"]) == 498 and st["history"][497]["label"] == "s900" and st["history"][496]["label"] == "s496"
     assert st["history_pos"] == 400
     wm.close(h2.session)
+
+
+def test_state_patches_apply_on_the_version_held_and_are_refused_otherwise(infra):
+    from paillasse.workspace.store import apply_patch
+    assert apply_patch({"a": {"b": [1, 2, 3]}}, [{"p": ["a", "b", 3], "v": 4}, {"p": ["a", "c", "d"], "v": 1},
+                                                 {"p": ["a", "b"], "t": 2}, {"p": ["x"], "v": [0]}]) == \
+        {"a": {"b": [1, 2], "c": {"d": 1}}, "x": [0]}
+    wm = WorkspaceManager(infra)
+    wm.create("alice", "wp")
+    h = wm.open_ws("alice", "wp", "alice", False)
+    doc = {"excluded": {f"c{i}": {"reason": "r"} for i in range(1000)}, "windows": {}}
+    assert h.sync(1, [{"seq": 1}], {"doc": doc}, None, None, {"doc": 1}) == (1, True, True)
+    ops = [{"p": ["windows", "G1"], "v": {"kind": "graph"}}, {"p": ["excluded", "c5"], "d": 1}]
+    assert h.sync(2, [{"seq": 2}], None, None, {"doc": {"from": 1, "ops": ops}}) == (2, True, True)
+    st = h.state()["doc"]
+    assert st["windows"] == {"G1": {"kind": "graph"}} and "c5" not in st["excluded"] and len(st["excluded"]) == 999
+    # a patch on a version the server does not hold changes nothing and is refused
+    assert h.sync(3, [{"seq": 3}], None, None, {"doc": {"from": 1, "ops": [{"p": ["windows"], "v": {}}]}})[2] is False
+    assert h.state()["doc"]["windows"] == {"G1": {"kind": "graph"}}
+    # a malformed patch is refused, and the next patch is refused too until the part comes whole
+    assert h.sync(4, [{"seq": 4}], None, None, {"doc": {"from": 2, "ops": [{"p": ["windows", "G2"], "v": 1}, {"p": ["windows"], "t": 0}]}})[2] is False
+    assert h.sync(5, [{"seq": 5}], None, None, {"doc": {"from": 2, "ops": []}})[2] is False
+    assert h.state()["doc"]["windows"] == {"G1": {"kind": "graph"}}
+    wm.close(h.session)
+    # after a reopen the server holds no version: the first patch is refused, the whole part is sent
+    h = wm.open_ws("alice", "wp", "alice", False)
+    assert h.sync(6, [{"seq": 6}], None, None, {"doc": {"from": 2, "ops": []}})[2] is False
+    wm.close(h.session)

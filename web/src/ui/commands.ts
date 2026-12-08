@@ -2,8 +2,9 @@
 // Every entry calls a named command from the registry, so menus, keys and tests share one path.
 
 import {api, jobs} from "../api.ts"
-import {data, filterIds, selection, visibleIds, clearSelection} from "../data.ts"
-import {smartDefaults} from "../graphs/build.ts"
+import {data, filterIds, fmt, selection, visibleIds, clearSelection} from "../data.ts"
+import {graphIds, graphTables, smartDefaults} from "../graphs/build.ts"
+import {xlsx, MAX_ROWS, type Cell, type Sheet} from "../xlsx.ts"
 import {defineCommand, registry, store, type GraphWin, type Win} from "../store.ts"
 import {app, cascade, dockWindow, emit, fitToScreen, floatWindow, mdi, minimisedGroups, moveFixed, restoreAllMinimised, setMdi, setTheme, tile, toggleFixed, unminimise} from "./app.ts"
 import {openDataSelector} from "./dataselector.ts"
@@ -67,6 +68,7 @@ export function registerUiCommands(openWs: OpenFn, closeWs: () => Promise<void>,
   C({name: "report.export", label: "Export PowerPoint report…", menu: "File", key: "Ctrl+P", enabled: needWs, run: () => exportReport()})
   C({name: "graph.export_svg", label: "Export graph as SVG…", menu: "File", enabled: () => !!pictureWin(), run: () => exportPicture("svg")})
   C({name: "graph.export_png", label: "Export graph as PNG…", menu: "File", enabled: () => !!pictureWin(), run: () => exportPicture("png")})
+  C({name: "graph.export_data", label: "Export graph data to Excel…", menu: "File", enabled: () => !!dataWin(), run: () => exportData()})
   C({name: "report.export_graphs", label: "Export graphs to PowerPoint…", menu: "File", enabled: needWs, run: () => exportGraphs()})
   C({name: "workspace.close", label: "Close workspace", menu: "File", enabled: needWs, run: () => closeWs()})
   C({name: "app.quit", label: "Quit Paillasse", menu: "File", run: async () => {
@@ -102,6 +104,10 @@ export function registerUiCommands(openWs: OpenFn, closeWs: () => Promise<void>,
       openWindow(newExtractionWin(r, sel))
     }})
   }
+  C({name: "analysis.extract.Interp", label: "Extract › Value at / x at…", menu: "Analysis", enabled: canEdit, run: () =>
+    openWindow(newExtractionWin("Interp", browser.text || "meas=Id(Vg)"))})
+  C({name: "analysis.extract.Event", label: "Extract › Event / breakdown…", menu: "Analysis", enabled: canEdit, run: () =>
+    openWindow(newExtractionWin("Event", browser.text || "meas=\"I(V) ramp\""))})
   C({name: "analysis.recipes", label: "Recipe editor (new extraction methods)…", menu: "Analysis", run: () => recipeEditor()})
   C({name: "analysis.tddb", label: "TDDB — constant voltage (CVS)", menu: "Analysis", enabled: canEdit, run: () => openWindow(newTddbWin(browser.text))})
   C({name: "analysis.tddb_ccs", label: "TDDB — constant current (CCS, Qbd)", menu: "Analysis", enabled: canEdit,
@@ -468,6 +474,72 @@ async function exportPicture(kind: "svg" | "png") {
   if (!pic) return toast(`${w.title}: no plot to export`, "warning")
   if (kind === "svg") download(new Blob([pic.svg], {type: "image/svg+xml"}), fileName(w, "svg"))
   else download(await svgToPng(pic), fileName(w, "png"))
+}
+
+// ------------------------------------------------------------------ data: Excel
+
+const ABOUT = "About" // the sheet that says what was exported
+
+/** The window whose data File › Export graph data writes: the active window, when it shows data. */
+function dataWin(): Win | null {
+  const w = activeWin()
+  if (!w) return null
+  const v = app.views.get(w.id) as any
+  return w.kind === "graph" || v?.allRows || v?.tables ? w : null
+}
+
+const cellOf = (v: any): Cell => v === null || v === undefined ? null : typeof v === "number" || typeof v === "string" || typeof v === "boolean" ? v
+  : Array.isArray(v) ? v.map(x => typeof x === "number" ? fmt(x, 6) : String(x)).join(" – ") : JSON.stringify(v)
+
+/** File › Export graph data to Excel: what the active window shows, as tables. A graph gives its
+ * points (XY) or its values per unit and statistics (box plot, distribution), or its dies (wafer
+ * map); an extraction window its table and statistics; TDDB and the reliability windows their
+ * devices and results. With curves or points selected in the window, the choice of exporting
+ * only them or everything. */
+async function exportData() {
+  const w = dataWin()
+  if (!w) return toast("Click a graph or analysis window first", "warning")
+  const v = app.views.get(w.id) as any
+  const sheets: Sheet[] = []
+  const about: Cell[][] = [["window", w.title], ["exported", new Date().toISOString().slice(0, 19).replace("T", " ")]]
+  if (w.kind === "graph") {
+    const g = w as GraphWin
+    const ids = graphIds(g)
+    const selIds = ids.filter(id => selection.curves.has(id))
+    const pts = new Map([...selection.points].filter(([id, s]) => s.size && ids.includes(id)))
+    let scope: "all" | "sel" = "all"
+    if (selIds.length) {
+      const npts = [...pts.values()].reduce((t, s) => t + s.size, 0)
+      const what = npts && g.type === "xy" ? `${npts} selected point${npts > 1 ? "s" : ""} of ${pts.size} curve${pts.size > 1 ? "s" : ""}` : `${selIds.length} selected curve${selIds.length > 1 ? "s" : ""}`
+      const r = await dialog<"all" | "sel">("Export graph data", close => {
+        const sel = h("button", {class: "primary", "data-action": "export-selected", onclick: () => close("sel")}, `Selection: ${what}`)
+        return {body: h("p", {}, `${g.title}: ${ids.length} curves in the graph.`),
+          foot: [h("button", {onclick: () => close(null)}, "Cancel"), h("button", {"data-action": "export-all", onclick: () => close("all")}, `Everything (${ids.length} curves)`), sel], focus: sel}
+      })
+      if (!r) return
+      scope = r
+    }
+    const only = scope === "sel" ? new Set(selIds) : undefined
+    const tables = graphTables(g, store.doc, only, scope === "sel" && g.type === "xy" && pts.size ? pts : undefined)
+    for (const t of tables) sheets.push({name: t.name, columns: t.columns, rows: t.rows})
+    about.push(["graph", g.type], ["x", g.x], ["y", g.y], ...(g.y2 ? [["y2", g.y2]] : []) as Cell[][], ["filter", g.filter], ["group by", g.groupBy],
+      ["colour by", g.colourBy], ["curves", only ? `${only.size} selected of ${ids.length}` : `${ids.length}`],
+      ...tables.filter(t => t.note).map(t => [`sheet ${t.name}`, t.note!] as Cell[]))
+    const big = tables.find(t => t.rows.length >= MAX_ROWS)
+    if (big) toast(`${big.name}: more than ${MAX_ROWS - 1} rows, cut at Excel's limit`, "warning")
+  } else {
+    const tabs: {title: string; columns: string[]; rows: any[][]}[] = []
+    if (v.allRows) tabs.push(v.allRows())
+    if (v.tableRows) tabs.push(v.tableRows())
+    if (v.deviceRows) { const d = v.deviceRows(); if (d) tabs.push(d) }
+    if (v.tables) tabs.push(...v.tables())
+    for (const t of tabs) sheets.push({name: t.title.replace(/^(Extraction|TDDB)\s*/, "") || t.title, columns: t.columns, rows: t.rows.map(r => r.map(cellOf))})
+  }
+  if (!sheets.some(s => s.rows.length)) return toast(`${w.title}: no data to export`, "warning")
+  sheets.push({columns: ["", ""], rows: about, name: ABOUT})
+  const bytes = await xlsx(sheets)
+  download(new Blob([bytes as BlobPart], {type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}), fileName(w, "xlsx"))
+  toast(`${fileName(w, "xlsx")}: ${sheets.filter(s => s.name !== ABOUT).map(s => `${s.name} (${s.rows.length} rows)`).join(", ")}`)
 }
 
 /** File › Export graphs to PowerPoint: one slide per graph, the slide's title being the graph's. */

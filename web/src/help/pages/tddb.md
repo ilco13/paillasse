@@ -16,6 +16,14 @@ Each curve is scanned with the JESD263 criteria: a current jump (×5), noise (th
 
 The lower plot is the **detector trace** of the selected device: its signal, the detected time and which criteria fired. Click a point in the Weibull plot to see it. Every detection can be overridden by hand: **mark censored**, **set time…**, or back to **automatic** (each one undo step).
 
+Each device gets a status, counted under **Status** in the results:
+
+- **jump**: breakdown by a current rise.
+- **drop (fuse)**: the current fell. Under constant current, this is the voltage drop that marks breakdown.
+- **jump then fuse**: the device broke, then fused open. The fuse is marked on the trace; the breakdown time is the jump.
+- **censored**: not broken before the end of the record. The fit counts it as surviving to its last time (right-censored maximum likelihood), never as a failure.
+- **initial**: already broken at the first point. This is not wear-out: these devices are counted and left out of the fit, unless **initial failures in fit** is ticked.
+
 ## Model
 
 - Weibull distribution with a **common β** (shape) for all voltages and lots. β is given with a Wald and a likelihood-ratio interval; when they disagree (few failures) a warning says to use the LR interval.

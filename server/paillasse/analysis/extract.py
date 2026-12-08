@@ -7,7 +7,6 @@ Recipes are data (see RECIPES): a recipe names a generic operation, the sub-curv
 from __future__ import annotations
 
 import math
-import warnings
 
 import numpy as np
 
@@ -179,6 +178,46 @@ def resistance(i, v) -> Value:
 
 # ---------------------------------------------------------------- events / breakdown
 
+def _jumps(a: np.ndarray, r: float, pers: int, up: bool) -> tuple[np.ndarray, np.ndarray]:
+    """Indices k where |y| jumps by `r` (up) or falls by `r` (down) from point k-1 and holds for
+    `pers` points (fewer at the end of the record), with the ratio a[k]/a[k-1] there."""
+    n = a.size
+    if n < 2:
+        return np.zeros(0, int), np.zeros(0)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        ratio = a[1:] / np.maximum(a[:-1], 1e-300)
+    pad = np.concatenate([a, np.full(max(pers - 1, 0), np.inf if up else -np.inf)])
+    win = np.lib.stride_tricks.sliding_window_view(pad, max(pers, 1))[1:n]
+    held = win.min(axis=1) >= a[:-1] * r if up else win.max(axis=1) <= a[:-1] / r
+    cand = np.nonzero((ratio >= r if up else ratio <= 1 / r) & held)[0] + 1
+    return cand, ratio[cand - 1]
+
+
+RISE = ("max", "compliance", "hbd_level", "jump_up", "noise", "slope")
+
+
+def event_status(x, a, k: int | None, criterion: str | None, criteria: list[dict], direction: str = "up") -> dict:
+    """What happened to the device: "initial" (already broken at the first point), "censored"
+    (no event before the end of the record: censored at its last x), "jump" (current rise),
+    "drop" (current fall, e.g. the device fused open), or "jump then drop" (broke, then fused).
+    Also the x of the fuse after a breakdown."""
+    if k is None:
+        return {"status": "censored", "censored_at": float(x[-1]) if x.size else None}
+    if k == 0:
+        return {"status": "initial"}
+    if direction == "down":
+        return {"status": "drop"}
+    if criterion in ("jump_down", "min"):
+        return {"status": "drop"}
+    # a fuse after the breakdown: |I| falls by the jump_down criterion's ratio (10 by default)
+    jd = next((c for c in criteria if c["kind"] == "jump_down"), {"ratio": 10.0, "persistence": 2})
+    cand, _ = _jumps(a, jd.get("ratio", 10.0), int(jd.get("persistence", 2)), False)
+    cand = cand[cand > k]
+    if cand.size:
+        return {"status": "jump then drop", "fuse_x": float(x[cand[0]]), "fuse_index": int(cand[0])}
+    return {"status": "jump"}
+
+
 def detect_event(x, y, criteria: list[dict], which: str = "first", direction: str = "up",
                  timing: str = "event") -> dict:
     """Generic multi-criteria event detection on any signal (REQ-EXT-020..026).
@@ -191,36 +230,23 @@ def detect_event(x, y, criteria: list[dict], which: str = "first", direction: st
     x, y = clean(x, y)
     n = x.size
     if n < 3:
-        return {"event": False, "censored": True, "x": float(x[-1]) if n else None, "reason": "too few points"}
+        return {"event": False, "censored": True, "x": float(x[-1]) if n else None, "reason": "too few points",
+                "status": "censored", "per_criterion": []}
     a = np.abs(y)
-    hits: list[tuple[int, str, float]] = []
+    # every candidate index of every criterion; `which` is applied once, at the end
+    found: list[tuple[np.ndarray, np.ndarray, str]] = []  # (indices, values, kind)
     for c in criteria:
         kind = c["kind"]
         if kind in ("max", "compliance", "hbd_level"):
             lvl = c["level"] * (0.99 if kind == "compliance" else 1.0)
             idx = np.nonzero(a >= lvl)[0]
-            if idx.size:
-                for k in (idx if which == "last" else idx[:1]):
-                    hits.append((int(k), kind, float(a[k])))
+            found.append((idx, a[idx], kind))
         elif kind == "min":
             idx = np.nonzero(a <= c["level"])[0]
-            if idx.size:
-                k = int(idx[-1] if which == "last" else idx[0])
-                hits.append((k, kind, float(a[k])))
+            found.append((idx, a[idx], kind))
         elif kind in ("jump_up", "jump_down"):
-            r = c.get("ratio", 5.0)
-            pers = int(c.get("persistence", 2))
-            with np.errstate(divide="ignore", invalid="ignore"):
-                ratio = a[1:] / np.maximum(a[:-1], 1e-300)
-            up = kind == "jump_up"
-            # the jump holds for `pers` points (fewer at the end of the record): the smallest
-            # (largest) value of the next points against the point before the jump
-            pad = np.concatenate([a, np.full(max(pers - 1, 0), np.inf if up else -np.inf)])
-            win = np.lib.stride_tricks.sliding_window_view(pad, max(pers, 1))[1:n]
-            held = win.min(axis=1) >= a[:-1] * r if up else win.max(axis=1) <= a[:-1] / r
-            cand = np.nonzero((ratio >= r if up else ratio <= 1 / r) & held)[0] + 1
-            for k in (cand if which == "last" else cand[:1]):
-                hits.append((int(k), kind, float(ratio[k - 1])))
+            cand, rat = _jumps(a, c.get("ratio", 5.0), int(c.get("persistence", 2)), kind == "jump_up")
+            found.append((cand, rat, kind))
         elif kind == "noise":
             # JESD263-style sliding variance: the spread of the last w steps of log|I| ending at
             # point k, against a robust spread (1.4826 x MAD) of the up to 2w steps just before
@@ -236,24 +262,37 @@ def detect_event(x, y, criteria: list[dict], which: str = "first", direction: st
                 # base_win[j]: the 2w steps j-2w .. j-1 before them (NaN before the record starts)
                 pad = np.concatenate([np.full(2 * w, np.nan), dl])
                 base_win = np.lib.stride_tricks.sliding_window_view(pad, 2 * w)[: sd.size]
-                with warnings.catch_warnings():
-                    warnings.simplefilter("ignore", RuntimeWarning)
-                    med = np.nanmedian(base_win, axis=1)
-                    mad = 1.4826 * np.nanmedian(np.abs(base_win - med[:, None]), axis=1)
+                # only windows with at least w measured steps before them (no all-NaN rows,
+                # so no warning: catch_warnings is not thread-safe under the server's pool)
                 enough = np.isfinite(base_win).sum(axis=1) >= w
+                mad = np.full(sd.size, np.inf)
+                bw = base_win[enough]
+                if bw.size:
+                    med = np.nanmedian(bw, axis=1)
+                    mad[enough] = 1.4826 * np.nanmedian(np.abs(bw - med[:, None]), axis=1)
                 base = mad + 1e-6
                 ks = np.nonzero(enough & (sd > q * base) & (sd > 0.05))[0]
-                for j in (ks if which == "last" else ks[:1]):
-                    hits.append((int(j + w), kind, float(sd[j] / base[j])))
+                found.append((ks + w, sd[ks] / base[ks], kind))
         elif kind == "slope":
-            d = np.diff(np.log10(np.maximum(a, 1e-300))) / np.maximum(np.diff(np.log10(np.maximum(np.abs(x), 1e-300))), 1e-12)
+            with np.errstate(divide="ignore", invalid="ignore"):
+                d = np.diff(np.log10(np.maximum(a, 1e-300))) / np.maximum(np.diff(np.log10(np.maximum(np.abs(x), 1e-300))), 1e-12)
             idx = np.nonzero(np.abs(d) > c.get("min_slope", 10.0))[0]
-            if idx.size:
-                hits.append((int(idx[0] + 1), kind, float(d[idx[0]])))
+            found.append((idx + 1, d[idx], kind))
+        else:
+            raise ValueError(f"unknown criterion {kind!r}")
     if direction == "down":
-        hits = [h for h in hits if h[1] not in ("max", "compliance", "hbd_level", "jump_up")]
+        found = [f for f in found if f[2] not in ("max", "compliance", "hbd_level", "jump_up")]
+    # each criterion's own event (first or last), for the detector trace
+    per = []
+    for idx, vals, kind in found:
+        if idx.size:
+            j = -1 if which == "last" else 0
+            per.append({"criterion": kind, "index": int(idx[j]), "x": float(x[idx[j]]), "y": float(a[idx[j]]),
+                        "value": float(vals[j])})
+    hits = [(p["index"], p["criterion"], p["value"]) for p in per]
     if not hits:
-        return {"event": False, "censored": True, "x": float(x[-1]), "index": None, "criterion": None}
+        return {"event": False, "censored": True, "x": float(x[-1]), "index": None, "criterion": None, "per_criterion": [],
+                **event_status(x, a, None, None, criteria, direction)}
     prio = {c["kind"]: i for i, c in enumerate(criteria)}
     hits.sort(key=lambda h: (h[0], prio.get(h[1], 99)))
     k, crit, val = hits[-1] if which == "last" else hits[0]
@@ -278,7 +317,8 @@ def detect_event(x, y, criteria: list[dict], which: str = "first", direction: st
             timing_method = f"middle of the interval ({pxm} x)"
     return {"event": True, "censored": False, "x": xe, "index": k, "criterion": crit, "criteria_fired": fired,
             "value": val, "timing": timing, "timing_method": timing_method,
-            "x_bracket": [float(x[k - 1]) if k else None, float(x[k])]}
+            "x_bracket": [float(x[k - 1]) if k else None, float(x[k])], "per_criterion": per,
+            **event_status(x, a, k, crit, criteria, direction)}
 
 
 # ---------------------------------------------------------------- recipes as data
@@ -299,7 +339,43 @@ RECIPES = {
     "VBD": {"label": "Ramp breakdown voltage", "unit": "V", "op": "breakdown", "needs": {"meas": "I(V) ramp"},
             "params": {"criteria": [{"kind": "jump_up", "ratio": 10, "persistence": 2},
                                     {"kind": "compliance", "level": 1e-3}]}},
+    # configurable extractions: the measurement and sub-curve are parameters too
+    "Interp": {"label": "Value at / x at (interpolation, optional extrapolation)", "unit": "", "op": "interp",
+               "needs": {"meas": "Id(Vg)", "secondary": "lin"},
+               "params": {"meas": "Id(Vg)", "secondary": "lin", "mode": "value_at", "target": 1.0, "abs": 1,
+                          "xmode": "auto", "ymode": "auto", "which": "first", "near": 0.0,
+                          "extrapolate": 0, "limit": 0.25, "name": ""},
+               "choices": {"secondary": ["lin", "sat", "all"], "mode": ["value_at", "x_at"],
+                           "xmode": ["auto", "lin", "log"], "ymode": ["auto", "lin", "log"],
+                           "which": ["first", "last", "nearest"]}},
+    "Event": {"label": "Event / breakdown (combinable criteria)", "unit": "", "op": "event",
+              "needs": {"meas": "I(V) ramp"},
+              "params": {"meas": "I(V) ramp", "secondary": "all",
+                         "criteria": [{"kind": "jump_up", "ratio": 10, "persistence": 2},
+                                      {"kind": "compliance", "level": 1e-3}],
+                         "which": "first", "direction": "up", "timing": "event", "output": "x", "censored": "end",
+                         "name": ""},
+              "choices": {"secondary": ["lin", "sat", "all"], "which": ["first", "last"], "direction": ["up", "down"],
+                          "censored": ["end", "missing"],
+                          "timing": ["event", "onset", "interp"], "output": ["x", "y"]}},
 }
+
+# the criteria an Event extraction combines, with their numeric settings and defaults
+CRITERIA = {
+    "jump_up": {"ratio": 10.0, "persistence": 2}, "jump_down": {"ratio": 10.0, "persistence": 2},
+    "compliance": {"level": 1e-3}, "hbd_level": {"level": 1e-4}, "max": {"level": 1e-6}, "min": {"level": 1e-12},
+    "slope": {"min_slope": 10.0}, "noise": {"window": 5, "ratio": 4.0},
+}
+
+RECIPES["Event"]["criteria_kinds"] = CRITERIA
+
+
+def _f(p, k, d):
+    try:
+        v = float(p.get(k, d))
+        return v if math.isfinite(v) else d
+    except (TypeError, ValueError):
+        return d
 
 
 def run_recipe(name: str, curve: dict, params: dict | None = None) -> Value:
@@ -327,6 +403,10 @@ def run_recipe(name: str, curve: dict, params: dict | None = None) -> Value:
             return cmax(x, y)
         if op == "resistance":
             return resistance(x, y)
+        if op == "interp":
+            return run_interp(curve, x, y, p)
+        if op == "event":
+            return run_event(curve, x, y, p)
         if op == "breakdown":
             ev = detect_event(x, y, p["criteria"])
             if not ev["event"]:
@@ -338,6 +418,78 @@ def run_recipe(name: str, curve: dict, params: dict | None = None) -> Value:
     return missing(f"unknown op {op}")
 
 
+def _unit(curve, which):
+    return (curve.get("units") or {}).get(curve["x"] if which == "x" else curve["y"], "")
+
+
+def run_interp(curve, x, y, p) -> Value:
+    """Interp: y at x = target (value_at) or x where y = target (x_at)."""
+    x = np.asarray(x, float)
+    y = np.asarray(y, float)
+    if int(_f(p, "abs", 1)):
+        y = np.abs(y)
+    xmode, ymode = str(p.get("xmode", "auto")), str(p.get("ymode", "auto"))
+    ext, lim = int(_f(p, "extrapolate", 0)), _f(p, "limit", 0.25)
+    t = _f(p, "target", float("nan"))
+    if not math.isfinite(t):
+        return missing("no target", op="interp")
+    if p.get("mode", "value_at") == "x_at":
+        which = str(p.get("which", "first"))
+        v = x_at(x, y, t, which, _f(p, "near", 0.0) if which == "nearest" else None, xmode, ymode, ext, lim)
+        v.method["unit"] = _unit(curve, "x")
+        if v.ok:
+            v.construction = [{"type": "hline", "y": t, "label": f"y = {t:g}"}, *v.construction,
+                              {"type": "point", "x": v.value, "y": t, "label": v.kind}]
+            v.construction.append({"type": "vline", "x": v.value})
+    else:
+        v = value_at(x, y, t, xmode, ymode, ext, lim)
+        v.method["unit"] = _unit(curve, "y")
+        if v.ok:
+            v.construction = [*v.construction, {"type": "point", "x": t, "y": v.value, "label": v.kind},
+                              {"type": "vline", "x": t}]
+    return v
+
+
+def run_event(curve, x, y, p) -> Value:
+    """Event: the first (last) point where any of the criteria fires; its x, or |y| there."""
+    crit = p.get("criteria") or []
+    if not isinstance(crit, list) or not crit:
+        return missing("no criterion", op="event")
+    for c in crit:
+        if not isinstance(c, dict) or c.get("kind") not in CRITERIA:
+            return missing(f"unknown criterion {c.get('kind') if isinstance(c, dict) else c!r}", op="event")
+    ev = detect_event(x, y, crit, str(p.get("which", "first")), str(p.get("direction", "up")), str(p.get("timing", "event")))
+    trace = [{"type": "point", "x": h["x"], "y": h["y"], "label": f"{h['criterion']} ({h['value']:.3g})"}
+             for h in ev.get("per_criterion", [])]
+    trace += [{"type": "hline", "y": c["level"] * (0.99 if c["kind"] == "compliance" else 1.0), "label": c["kind"]}
+              for c in crit if "level" in c]
+    method = {"op": "event", "criteria": crit, "which": p.get("which", "first"), "direction": p.get("direction", "up")}
+    method["status"] = ev.get("status")
+    if not ev["event"]:
+        # not broken before the end of the record: censored at its last x (a lower bound), unless
+        # the window asks for censored devices to be left out
+        if p.get("censored", "end") != "end" or ev.get("x") is None or p.get("output", "x") == "y":
+            v = missing("no event (censored at the end of the record)", **method)
+            v.construction = trace
+            return v
+        method["unit"] = _unit(curve, "x")
+        trace.append({"type": "vline", "x": ev["x"]})
+        return Value(ev["x"], kind="censored", method=method, construction=trace)
+    method.update(criterion=ev["criterion"], criteria_fired=ev["criteria_fired"], timing=ev["timing_method"],
+                  x_bracket=ev["x_bracket"])
+    if ev.get("fuse_x") is not None:
+        method["fuse_x"] = ev["fuse_x"]
+    a = np.abs(clean(x, y)[1])
+    yv = float(a[ev["index"]])
+    out = p.get("output", "x")
+    method["unit"] = _unit(curve, "y" if out == "y" else "x")
+    trace.append({"type": "vline", "x": ev["x"]})
+    trace.append({"type": "point", "x": ev["x"], "y": yv, "label": f"event: {', '.join(ev['criteria_fired'])}"})
+    kind = "initial" if ev.get("status") == "initial" else "measured" if ev["timing"] == "event" else "interpolated"
+    return Value(yv if out == "y" else ev["x"], kind=kind,
+                 method=method, construction=trace)
+
+
 def run_any(recipe, curve: dict, params: dict | None = None) -> Value:
     """A built-in recipe by name, or a user-defined recipe (a dict, see recipes.py)."""
     if isinstance(recipe, str):
@@ -346,11 +498,24 @@ def run_any(recipe, curve: dict, params: dict | None = None) -> Value:
     return recipes.run(recipe, curve, params)
 
 
-def recipe_curves(recipe, metas: list[dict]) -> list[str]:
+def needs_of(recipe, params: dict | None = None) -> dict:
+    """What a recipe runs on; Interp and Event take the measurement and sub-curve as parameters."""
+    r = RECIPES[recipe] if isinstance(recipe, str) else recipe
+    need = dict(r["needs"])
+    defaults = r.get("params", {}) if isinstance(recipe, str) else {}
+    if "meas" in defaults:
+        p = {**defaults, **(params or {})}
+        need["meas"] = str(p.get("meas") or need["meas"])
+        sec = p.get("secondary")
+        need["secondary"] = sec if sec in ("lin", "sat") else None
+    return need
+
+
+def recipe_curves(recipe, metas: list[dict], params: dict | None = None) -> list[str]:
     """The curves a recipe runs on, as the extraction window picks them: the recipe's
     measurement, and per device and file the lowest (lin) or highest (sat) secondary value (a
     device measured in two files, before and after a stress, keeps one curve in each)."""
-    need = (RECIPES[recipe] if isinstance(recipe, str) else recipe)["needs"]
+    need = needs_of(recipe, params)
     ms = [m for m in metas if m["attrs"].get("meas") == need["meas"]]
     sec = need.get("secondary")
     if not sec:

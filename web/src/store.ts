@@ -6,6 +6,7 @@
 // document command (`apply`): web/tests/undo.test.ts checks each one undoes and redoes exactly.
 
 import {apply, isStep, step, type Step} from "./history.ts"
+import {draft, finishWithPatch} from "./draft.ts"
 
 export type GraphType = "xy" | "box" | "cdf" | "wafer"
 
@@ -27,11 +28,11 @@ export interface GraphWin {
 }
 export interface ExtractionWin {
   id: string; kind: "extraction"; title: string; recipe: string; selection: string; groupBy: string
-  show: {box: boolean; cdf: boolean}; params: Record<string, number>
+  show: {box: boolean; cdf: boolean}; params: Record<string, any>
 }
 export interface TddbWin {
   id: string; kind: "tddb"; title: string; selection: string
-  options: {accel: string; per_lot: boolean; use_V: number; use_area: number; ppm: number; level: number}
+  options: {accel: string; per_lot: boolean; use_V: number; use_area: number; ppm: number; level: number; initial?: string}
   overrides: Record<string, {t: number; failed: boolean}>
 }
 /** EM, degradation (HCI/BTI) and NVM analysis windows share one shape: options per mechanism. */
@@ -135,13 +136,18 @@ export class Store {
     const def = registry.get(name)
     if (!def?.apply) throw new Error(`not a document command: ${name}`)
     if (this.readonly) throw new Error("workspace opened read-only")
-    const draft = structuredClone(this.doc)
-    def.apply(draft, args, {user: this.user, now: new Date().toISOString()})
-    const st = step(def.label, this.doc, draft)
-    if (st) {
+    // a copy-on-write draft: only what the command reaches is copied (draft.ts), so the new
+    // document shares every untouched part with the old one and the diff skips them
+    const d = draft(this.doc)
+    def.apply(d, args, {user: this.user, now: new Date().toISOString()})
+    const r = finishWithPatch(d)
+    if (r.fwd.length) {
       this.cut(this.pos)
-      this.steps.push(st); this.pos++
-      this.doc = freeze(draft)
+      // the patches are copied: the history never shares objects with a document
+      this.steps.push({label: def.label, fwd: structuredClone(r.fwd), back: structuredClone(r.back)}); this.pos++
+      // freeze walks from the root through what is not frozen yet: the new containers and the
+      // values written, never the parts shared with the previous document
+      this.doc = freeze(r.doc)
     }
     this.log({name, args, at: new Date().toISOString(), user: this.user})
     this.notify(name)

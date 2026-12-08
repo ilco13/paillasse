@@ -5,11 +5,14 @@
   2 decades, linear otherwise; the same on x for log-spaced sweeps. The user can force a mode.
 - Several crossings: first (default), last, or nearest a given x.
 - An exact hit returns the measured point.
-- Never extrapolate silently: out of range gives "missing (out of range)".
+- Never extrapolate silently: out of range gives "missing (out of range)". Extrapolation is an
+  explicit option (a straight line through the N end points, in the same lin/log scales), and the
+  value is then labelled "extrapolated" with how far outside the measured range it lies.
 """
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -101,8 +104,34 @@ def clean(x, y):
     return x[ok], y[ok]
 
 
-def value_at(x, y, x0: float, xmode="auto", ymode="auto") -> Value:
-    """y at x = x0, interpolated between the two bracketing points."""
+def end_line(x, y, end: str, npts: int, xm: str, ym: str):
+    """The straight line through the `npts` points at one end of a curve sorted by x ("low" or
+    "high"), in log where the curve's mode is log and every one of those points is positive.
+    Returns (slope, intercept, x log?, y log?, the points used) or None."""
+    npts = max(2, int(npts))
+    if x.size < npts:
+        return None
+    sl = slice(0, npts) if end == "low" else slice(x.size - npts, None)
+    xs, ys = x[sl], y[sl]
+    lx = xm == "log" and bool((xs > 0).all())
+    ly = ym == "log" and bool((ys > 0).all())
+    X, Y = (np.log10(xs) if lx else xs), (np.log10(ys) if ly else ys)
+    if np.ptp(X) == 0:
+        return None
+    a, b = np.polyfit(X, Y, 1)
+    return float(a), float(b), lx, ly, (xs, ys)
+
+
+def _extrap_info(dist: float, span: float, end: str, npts: int, lx: bool, ly: bool) -> dict:
+    return {"extrapolated": True, "from": f"{'first' if end == 'low' else 'last'} {npts} points",
+            "distance": float(dist), "distance_rel": float(dist / span) if span > 0 else None,
+            "xmode": "log" if lx else "lin", "ymode": "log" if ly else "lin"}
+
+
+def value_at(x, y, x0: float, xmode="auto", ymode="auto", extrapolate: int = 0, limit: float = 0.25) -> Value:
+    """y at x = x0, interpolated between the two bracketing points. With extrapolate = N >= 2, a
+    target outside the measured range up to `limit` x the range's width away is taken on the
+    straight line through the N end points (labelled "extrapolated", with the distance)."""
     x, y = clean(x, y)
     if x.size == 0:
         return missing("no points")
@@ -111,7 +140,23 @@ def value_at(x, y, x0: float, xmode="auto", ymode="auto") -> Value:
     xm, ym = scale_modes(x, y, xmode, ymode)
     method = {"op": "value_at", "x": x0, "xmode": xm, "ymode": ym}
     if x0 < x[0] or x0 > x[-1]:
-        return missing("out of range", **method)
+        if extrapolate < 2:
+            return missing("out of range", **method)
+        end = "low" if x0 < x[0] else "high"
+        dist = x[0] - x0 if end == "low" else x0 - x[-1]
+        span = x[-1] - x[0]
+        if span <= 0 or dist > limit * span:
+            return missing(f"out of range: {dist:.3g} beyond the data, more than {limit:g} x the measured range to extrapolate", **method)
+        line = end_line(x, y, end, extrapolate, xm, ym)
+        if line is None or (line[2] and x0 <= 0):
+            return missing("out of range: cannot extrapolate (too few points, or x <= 0 in log)", **method)
+        a, b, lx, ly, (xs, ys) = line
+        v = a * (math.log10(x0) if lx else x0) + b
+        method.update(_extrap_info(dist, span, end, len(xs), lx, ly))
+        return Value(float(10.0**v if ly else v), kind="extrapolated", method=method,
+                     construction=[{"type": "segment", "x": [float(xs[-1] if end == "high" else xs[0]), float(x0)],
+                                    "y": [float(ys[-1] if end == "high" else ys[0]), float(10.0**v if ly else v)],
+                                    "label": f"extrapolated from {method['from']}"}])
     hit = np.nonzero(x == x0)[0]
     if hit.size:
         return Value(float(y[hit[0]]), kind="measured", method=method)
@@ -145,14 +190,47 @@ def crossings(x, y, y0, xm="lin", ym="lin"):
     return xv, measured, xmode, ymode
 
 
-def x_at(x, y, y0: float, which: str = "first", near: float | None = None, xmode="auto", ymode="auto") -> Value:
-    """x where the curve crosses y = y0, in sweep order."""
+def x_at(x, y, y0: float, which: str = "first", near: float | None = None, xmode="auto", ymode="auto",
+         extrapolate: int = 0, limit: float = 0.25) -> Value:
+    """x where the curve crosses y = y0, in sweep order: the first, the last, or the one nearest
+    x = near. With extrapolate = N >= 2 and no crossing, the straight line through the N points at
+    either end of the x range is followed outwards, at most `limit` x the range's width."""
     x, y = clean(x, y)
     if x.size < 2:
         return missing("too few points")
     xm, ym = scale_modes(x, y, xmode, ymode)
     method = {"op": "x_at", "y": y0, "which": which, "xmode": xm, "ymode": ym}
+    if which == "nearest":
+        if near is None or not np.isfinite(near):
+            return missing("'nearest' needs an x to be near", **method)
+        method["near"] = float(near)
     xv, measured, xmo, ymo = crossings(x, y, y0, xm, ym)
+    if not xv.size and extrapolate >= 2:
+        order = np.argsort(x, kind="stable")
+        xs_, ys_ = x[order], y[order]
+        span = xs_[-1] - xs_[0]
+        best = None
+        for end in ("low", "high"):
+            line = end_line(xs_, ys_, end, extrapolate, xm, ym)
+            if line is None or line[0] == 0 or (line[3] and y0 <= 0):
+                continue
+            a, b, lx, ly, (px, py) = line
+            X = ((math.log10(y0) if ly else y0) - b) / a
+            xe = 10.0**X if lx else X
+            dist = xs_[0] - xe if end == "low" else xe - xs_[-1]
+            if not (0 < dist <= limit * span):
+                continue
+            key = abs(xe - near) if which == "nearest" else dist
+            if best is None or key < best[0]:
+                best = (key, xe, dist, end, len(px), lx, ly, px, py)
+        if best is None:
+            return missing(f"no crossing, and none within {limit:g} x the measured range by extrapolation", **method)
+        _, xe, dist, end, npts, lx, ly, px, py = best
+        method.update(_extrap_info(dist, span, end, npts, lx, ly))
+        x1, y1 = (px[0], py[0]) if end == "low" else (px[-1], py[-1])
+        return Value(float(xe), kind="extrapolated", method=method,
+                     construction=[{"type": "segment", "x": [float(x1), float(xe)], "y": [float(y1), float(y0)],
+                                    "label": f"extrapolated from {method['from']}"}])
     if not xv.size:
         return missing("no crossing", **method)
     if which == "last":

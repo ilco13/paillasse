@@ -191,5 +191,10 @@ function renderStatus() { (globalThis as any).__renderStatus?.() }
 
 boot().catch(e => {
   reportClientError(String(e?.stack ?? e))
-  document.getElementById("desktop")!.innerHTML = `<div class="pane" style="padding:2em"><h2>Paillasse could not start</h2><pre>${String(e?.message ?? e)}</pre></div>`
+  const pre = document.createElement("pre")
+  pre.textContent = String(e?.message ?? e) // text, never markup: the message may quote server data
+  const box = document.createElement("div")
+  box.className = "pane"; box.style.padding = "2em"
+  box.append(Object.assign(document.createElement("h2"), {textContent: "Paillasse could not start"}), pre)
+  document.getElementById("desktop")!.replaceChildren(box)
 })

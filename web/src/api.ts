@@ -1,4 +1,5 @@
 // Server access: REST for catalogue, data and analyses; WebSocket for command sync.
+import {diff} from "./history.ts"
 
 export class ApiError extends Error {
   status: number
@@ -83,6 +84,8 @@ export interface SyncDeps {
 
 interface Pending { seq: number; commands: any[] }
 
+interface Sent { ref: unknown; ver: number }
+
 export class Sync {
   ws: WebSocket | null = null
   deps: SyncDeps
@@ -157,19 +160,36 @@ export class Sync {
     const m: any = {type: "sync", session, seq: this.seq, commands: this.queue}
     if (history) m.history = history
     // only the parts of the state that changed since the last sync (the document is replaced, never
-    // mutated, on every change: an unchanged part is the same object), each serialised once
+    // mutated, on every change: an unchanged part is the same object). A part the server already
+    // holds goes as a patch on the version it has (the diff skips shared parts by reference, so
+    // its cost follows the change); a new part, or a large change, goes whole.
     const parts: string[] = []
-    const sentNow: [string, {ref: unknown; json: string}][] = []
+    const patches: string[] = []
+    const versions: Record<string, number> = {}
+    const sentNow: [string, Sent][] = []
     for (const [k, v] of Object.entries(this.deps.state() as Record<string, unknown>)) {
       const last = this.sent.get(k)
       if (last && last.ref === v) continue
-      const json = JSON.stringify(v)
-      if (last && last.json === json) { last.ref = v; continue }
-      parts.push(`${JSON.stringify(k)}:${json}`)
-      sentNow.push([k, {ref: v, json}])
+      if (last && typeof v === "object" && v !== null && typeof last.ref === "object" && last.ref !== null) {
+        const ops = diff(last.ref, v).fwd
+        if (!ops.length) { sentNow.push([k, {ref: v, ver: last.ver}]); continue }
+        const pj = JSON.stringify(ops)
+        if (ops.length <= 2000 && pj.length <= 200_000) {
+          patches.push(`${JSON.stringify(k)}:{"from":${last.ver},"ops":${pj}}`)
+          this.patchBytes += pj.length
+          sentNow.push([k, {ref: v, ver: last.ver + 1}])
+          continue
+        }
+      }
+      const ver = (last?.ver ?? 0) + 1
+      parts.push(`${JSON.stringify(k)}:${JSON.stringify(v)}`)
+      versions[k] = ver
+      sentNow.push([k, {ref: v, ver}])
     }
+    if (parts.length) m.versions = versions
     const raw = JSON.stringify(m)
-    const msg = parts.length ? `${raw.slice(0, -1)},"state":{${parts.join(",")}}}` : raw
+    const extra = [parts.length ? `"state":{${parts.join(",")}}` : "", patches.length ? `"patch":{${patches.join(",")}}` : ""].filter(Boolean)
+    const msg = extra.length ? `${raw.slice(0, -1)},${extra.join(",")}}` : raw
     if (!this.sendRaw(msg)) { if (history) this.deps.history?.unsaved(); this.stateDirty = true; return }
     for (const [k, v] of sentNow) this.sent.set(k, v)
     this.stateBytes += msg.length
@@ -177,8 +197,11 @@ export class Sync {
     this.report()
   }
 
-  /** State parts as last sent; cleared when a sync may be lost, so the next one sends everything. */
-  private sent = new Map<string, {ref: unknown; json: string}>()
+  /** State parts as last sent, with the version the server holds; cleared when a sync may be
+   * lost or a patch was refused, so the next one sends everything whole. */
+  private sent = new Map<string, Sent>()
+  /** Bytes of state patches sent (for tests). */
+  patchBytes = 0
   /** Bytes of sync messages sent (for tests and the status bar's tooltip). */
   stateBytes = 0
   resendState() { this.sent.clear(); this.stateDirty = true }
@@ -226,7 +249,7 @@ export class Sync {
       if (m.type === "ack") {
         const f = this.inflight.shift()
         if (f?.history) this.deps.history?.saved(f.history, m.history !== false)
-        if (m.history === false) { this.resendState(); this.schedule(10) }
+        if (m.history === false || m.state === false) { this.resendState(); this.schedule(10) }
         this.acked = m.seq
         this.queue = this.queue.filter(c => c.seq > m.seq)
         this.persist()

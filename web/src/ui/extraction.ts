@@ -15,16 +15,58 @@ import {selectionMenu} from "./selection.ts"
 export let RECIPES: Record<string, any> = {}
 export async function loadRecipes() { RECIPES = await api("recipes") }
 
+/** The "how" column: measured, interpolated, or extrapolated with how far outside the data. */
+function how(r: Row): string {
+  const m0 = r.method ?? {}
+  if (m0.op === "event" && m0.status) {
+    const st = {initial: "initial failure (broken at the first point)", censored: "censored at the end of the record",
+      jump: "jump", drop: "drop (fuse)", "jump then drop": `jump, then fuse at ${fmt(m0.fuse_x)}`}[m0.status as string] ?? m0.status
+    return m0.criterion ? `${st} · ${(m0.criteria_fired ?? [m0.criterion]).join(", ")}` : st
+  }
+  if (r.kind !== "extrapolated") return r.kind
+  const m = r.method ?? {}
+  return `extrapolated ${fmt(m.distance, 3)} beyond the data${m.distance_rel != null ? ` (${Math.round(m.distance_rel * 100)} % of the range)` : ""}, ${m.from}`
+}
+
 interface Row { id: string; value: number | null; reason: string | null; kind: string; method: any; construction: any[]; excluded?: boolean }
+
+/** A recipe's parameters: its defaults, then the window's changes. */
+export function paramsOf(w: ExtractionWin): Record<string, any> {
+  return {...(RECIPES[w.recipe]?.params ?? {}), ...(w.params ?? {})}
+}
+
+/** What a recipe runs on; Interp and Event take the measurement and sub-curve as parameters
+ * (the same rule as extract.needs_of on the server). */
+export function needsOf(w: ExtractionWin): {meas: string; secondary?: string | null} {
+  const r = RECIPES[w.recipe]
+  if (!r) return {meas: ""}
+  if (!("meas" in (r.params ?? {}))) return r.needs
+  const p = paramsOf(w)
+  return {meas: String(p.meas || r.needs.meas), secondary: p.secondary === "lin" || p.secondary === "sat" ? p.secondary : null}
+}
+
+/** The name an extraction's values take as a curve attribute: the recipe's name, or for the
+ * configurable recipes the window's `name` parameter, else one made from the settings, so that
+ * two windows with different targets keep separate columns. */
+export function columnOf(w: ExtractionWin): string {
+  const r = RECIPES[w.recipe]
+  const p = paramsOf(w)
+  if (p.name && /^[A-Za-z][A-Za-z0-9_]*$/.test(String(p.name))) return String(p.name)
+  const num = (v: any) => String(Number(v)).replace("e-", "em").replace("e+", "e").replace("-", "m").replace(".", "p")
+  if (r?.op === "interp") return `${p.mode === "x_at" ? "x_at" : "y_at"}_${num(p.target)}`
+  if (r?.op === "event") return p.output === "y" ? "Event_y" : "Event"
+  return w.recipe
+}
 
 /** Curves a recipe runs on: matching measurement, and the sub-curve it names (lin = lowest
  * secondary value per device and file, sat = highest). */
 export function recipeCurves(w: ExtractionWin): string[] {
   const r = RECIPES[w.recipe]
   if (!r) return []
+  const need = needsOf(w)
   let ids = filterIds(visibleIds().filter(id => !store.doc.hidden[id]), w.selection)
-  ids = ids.filter(id => attr(id, "meas") === r.needs.meas)
-  const sec = r.needs.secondary
+  ids = ids.filter(id => attr(id, "meas") === need.meas)
+  const sec = need.secondary
   if (!sec) return ids
   const byDev = new Map<string, {id: string; v: number}[]>()
   for (const id of ids) {
@@ -56,6 +98,8 @@ export class ExtractionView implements WinView {
   status = ""
   pending = false
   ids: string[] = []
+  column = ""
+  unit = ""
 
   constructor(win: ExtractionWin) {
     this.id = win.id
@@ -91,7 +135,7 @@ export class ExtractionView implements WinView {
     const active = ids.filter(id => !doc.excluded[id])
     const ex: Record<string, number[]> = {}
     for (const id of active) if (doc.excludedPoints[id]) ex[id] = doc.excludedPoints[id]
-    const sig = JSON.stringify([w.recipe, w.params, active, ex, ids.length])
+    const sig = JSON.stringify([w.recipe, w.params, active, ex, ids.length, attrOverrides(active)])
     if (sig === this.sig) return
     this.sig = sig
     this.status = "computing…"
@@ -101,14 +145,18 @@ export class ExtractionView implements WinView {
       if (this.sig !== sig) return
       const byId = new Map<string, Row>(r.rows.map((x: Row) => [x.id, x]))
       this.rows = ids.map(id => byId.get(id) ?? {id, value: null, reason: "excluded", kind: "excluded", method: {}, construction: [], excluded: true})
+      const col = columnOf(w)
+      if (this.column && this.column !== col) for (const rec of data.extracted.values()) delete rec[this.column]
+      this.column = col
       for (const id of ids) {
         const rec = data.extracted.get(id) ?? {}
         const row = byId.get(id)
-        if (row && row.value !== null) rec[w.recipe] = row.value
-        else delete rec[w.recipe]
+        if (row && row.value !== null) rec[col] = row.value
+        else delete rec[col]
         data.extracted.set(id, rec)
       }
-      data.extractedUnits[w.recipe] = r.unit
+      data.extractedUnits[col] = r.unit
+      this.unit = r.unit
       const failed = this.rows.filter(x => x.value === null && !x.excluded).length
       this.status = `${r.stats.N ?? 0} values${failed ? `, ${failed} failed` : ""}`
       bump("extracted")
@@ -145,16 +193,16 @@ export class ExtractionView implements WinView {
   }
 
   private renderTable(w: ExtractionWin) {
-    const unit = RECIPES[w.recipe]?.unit ?? ""
+    const unit = this.unit || RECIPES[w.recipe]?.unit || ""
     const t = h("table", {class: "grid", role: "grid"})
-    t.append(h("tr", {}, ...["lot", "wafer", "die", "device", "release", `${w.recipe} (${unit})`, "how", "reason"].map(c => h("th", {}, c))))
+    t.append(h("tr", {}, ...["lot", "wafer", "die", "device", "release", `${columnOf(w)} (${unit})`, "how", "reason"].map(c => h("th", {}, c))))
     const sel = selection.curves
     for (const r of this.rows) {
       const a = data.metas.get(r.id)?.attrs ?? {}
       const tr = h("tr", {class: `${sel.has(r.id) ? "sel" : ""} ${r.excluded ? "excl" : r.value === null ? "failed" : ""}`, "data-id": r.id, tabindex: -1,
         onclick: (e: MouseEvent) => setSelection([r.id], null, this.id, e.shiftKey ? "add" : e.ctrlKey || e.metaKey ? "toggle" : "replace")},
         h("td", {}, a.lot), h("td", {}, a.wafer), h("td", {}, a.die), h("td", {}, a.device), h("td", {}, a.release),
-        h("td", {class: "num"}, r.value === null ? "—" : fmt(r.value, 5)), h("td", {}, r.kind), h("td", {}, r.reason ?? ""))
+        h("td", {class: "num"}, r.value === null ? "—" : fmt(r.value, 5)), h("td", {}, how(r)), h("td", {}, r.reason ?? ""))
       t.append(tr)
     }
     const scroll = this.tableBox.scrollTop
@@ -172,7 +220,9 @@ export class ExtractionView implements WinView {
     const row = this.rows.find(r => r.id === id)
     const glyphs: Glyph[] = []
     const op = RECIPES[w.recipe]?.op
-    const ylog = !["vt_max_gm", "cmax", "resistance"].includes(op)
+    const p = paramsOf(w)
+    const ylog = op === "interp" ? (row?.method?.ymode ?? p.ymode) === "log" || (p.ymode === "auto" && !row?.method?.ymode)
+      : !["vt_max_gm", "cmax", "resistance"].includes(op)
     if (id && data.arrays.has(id)) {
       const m = data.metas.get(id)!
       const ca = curveArrays(id, store.doc, true)!
@@ -184,14 +234,18 @@ export class ExtractionView implements WinView {
         props: {size: 5, fill_color: "@color", line_color: "@color"}, selectable: true, hover: [["x", "@x"], ["y", "@y{0.000g}"]]})
       const cx: number[] = [], cy: number[] = [], cl: string[] = []
       const lines: {xs: number[][]; ys: number[][]} = {xs: [], ys: []}
+      const vlines: number[] = []
       for (const c of row?.construction ?? []) {
         if (c.type === "point") { cx.push(c.x); cy.push(c.y); cl.push(c.label ?? "") }
         if (c.type === "tangent" || c.type === "segment") { lines.xs.push(c.x); lines.ys.push(c.y) }
-        if (c.type === "hline") { lines.xs.push([Math.min(...x), Math.max(...x)]); lines.ys.push([c.y, c.y]) }
+        if (c.type === "hline") { lines.xs.push([Math.min(...x, ...cx), Math.max(...x, ...cx)]); lines.ys.push([c.y, c.y]) }
+        if (c.type === "vline") vlines.push(c.x)
       }
       if (row?.value !== null && row?.value !== undefined && (op === "vt_max_gm" || op === "vt_cc" || op === "breakdown")) {
-        lines.xs.push([row.value, row.value]); lines.ys.push(ylog ? [Math.max(Math.min(...y.filter(v => v > 0)), 1e-15), Math.max(...y)] : [0, Math.max(...y)])
+        vlines.push(row.value)
       }
+      const pos = y.filter(v => v > 0)
+      for (const vx of vlines) { lines.xs.push([vx, vx]); lines.ys.push(ylog ? [Math.max(Math.min(...pos), 1e-15), Math.max(...y)] : [Math.min(0, ...y), Math.max(...y)]) }
       glyphs.push({id: "cons", type: "multi_line", data: lines, props: {line_color: "#D55E00", line_dash: [5, 3], line_width: 1.5}})
       glyphs.push({id: "cp", type: "scatter", data: {x: cx, y: cy, label: cl}, props: {size: 10, marker: "diamond", fill_color: "#D55E00", line_color: "#D55E00"}, hover: [["", "@label"]]})
     }
@@ -204,7 +258,7 @@ export class ExtractionView implements WinView {
 
   private distWin(w: ExtractionWin, type: "box" | "cdf"): GraphWin {
     const ids = this.rows.map(r => r.id)
-    const g: GraphWin = {id: w.id + type, kind: "graph", type, title: "", layers: [], x: "", y: w.recipe, y2: "", filter: "", secondary: "",
+    const g: GraphWin = {id: w.id + type, kind: "graph", type, title: "", layers: [], x: "", y: columnOf(w), y2: "", filter: "", secondary: "",
       groupBy: w.groupBy, colourBy: "", lineBy: "", markerBy: "", panelsBy: "", xlog: false, ylog: false, y2log: false,
       excludedStyle: "grey", prob: "normal", stat: "median", legend: "bottom_right", marks: []}
     ;(g as any).__ids = ids
@@ -248,7 +302,7 @@ export class ExtractionView implements WinView {
     const w = this.win
     for (const [p, t] of [[this.boxPlot, "box plot"], [this.cdfPlot, "distribution"], [this.curvePlot, "curve"]] as [Plot, string][]) {
       const b = await p.png()
-      if (b) out.push({title: `${w?.recipe} — ${t}`, blob: b})
+      if (b) out.push({title: `${w ? columnOf(w) : ""} — ${t}`, blob: b})
     }
     return out
   }
@@ -268,13 +322,13 @@ export class ExtractionView implements WinView {
       const q = quantiles(g.vals)
       return [k, q.N, q.mean, q.median, q.sigma, q.min, q.max, g.failed]
     })
-    return {title: `Extraction ${w.recipe} (${RECIPES[w.recipe]?.unit ?? ""}) — statistics`, columns: ["group", "N", "mean", "median", "σ", "min", "max", "failed"], rows}
+    return {title: `Extraction ${columnOf(w)} (${this.unit}) — statistics`, columns: ["group", "N", "mean", "median", "σ", "min", "max", "failed"], rows}
   }
 
   allRows() {
     const w = this.win!
-    return {title: `Extraction ${w.recipe} (${RECIPES[w.recipe]?.unit ?? ""})`, columns: ["lot", "wafer", "die", "device", "release", "value", "how", "reason"],
-      rows: this.rows.map(r => { const a = data.metas.get(r.id)?.attrs ?? {}; return [a.lot, a.wafer, a.die, a.device, a.release, r.value, r.kind, r.reason ?? ""] })}
+    return {title: `Extraction ${columnOf(w)} (${this.unit})`, columns: ["lot", "wafer", "die", "device", "release", "value", "how", "reason"],
+      rows: this.rows.map(r => { const a = data.metas.get(r.id)?.attrs ?? {}; return [a.lot, a.wafer, a.die, a.device, a.release, r.value, how(r), r.reason ?? ""] })}
   }
 
   dispose() { this.curvePlot.dispose(); this.boxPlot.dispose(); this.cdfPlot.dispose() }

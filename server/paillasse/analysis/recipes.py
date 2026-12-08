@@ -35,7 +35,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .interp import Value, crossings, missing, scale_modes, value_at as _interp_value_at
+from .interp import Value, missing, value_at as _interp_value_at, x_at as _interp_x_at
 
 REFERENCE = Path(__file__).parent / "recipes_reference"
 NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,39}$")
@@ -147,24 +147,48 @@ def _at(a, i):
     return float(a[_idx(i, a.size)])
 
 
-def _value_at(x, y, x0):
-    v = _interp_value_at(_arr(x), _arr(y), float(x0))
+def _choice(v, allowed, what):
+    if v not in allowed:
+        raise RecipeError(f"{what}: one of {', '.join(repr(a) for a in allowed)}, not {v!r}")
+    return v
+
+
+_SCALES = ("auto", "lin", "log")
+
+
+def _value_at(x, y, x0, ymode="auto", xmode="auto", extrapolate=0):
+    """y at x = x0; ymode/xmode force lin or log; extrapolate = N end points (0: never)."""
+    v = _interp_value_at(_arr(x), _arr(y), float(x0), _choice(xmode, _SCALES, "value_at xmode"),
+                         _choice(ymode, _SCALES, "value_at ymode"), int(extrapolate))
     if not v.ok:
         raise _NotFound(v.reason or "no value")
     return v.value
 
 
-def _x_at(x, y, y0, which="first"):
-    x, y = _arr(x), _arr(y)
-    ok = np.isfinite(x) & np.isfinite(y)
-    x, y = x[ok], y[ok]
-    if x.size < 2:
-        raise _NotFound("too few points")
-    xm, ym = scale_modes(x, y)
-    xv = crossings(x, y, float(y0), xm, ym)[0]
-    if not xv.size:
-        raise _NotFound(f"no crossing of {float(y0):g}")
-    return float(xv[-1] if which == "last" else xv[0])
+def _x_at(x, y, y0, which="first", near=float("nan"), ymode="auto", xmode="auto", extrapolate=0):
+    """x where y crosses y0: 'first', 'last' or 'nearest' x = near."""
+    which = _choice(which, ("first", "last", "nearest"), "x_at which")
+    v = _interp_x_at(_arr(x), _arr(y), float(y0), which, float(near), _choice(xmode, _SCALES, "x_at xmode"),
+                     _choice(ymode, _SCALES, "x_at ymode"), int(extrapolate))
+    if not v.ok:
+        raise _NotFound(v.reason or f"no crossing of {float(y0):g}")
+    return v.value
+
+
+_EVENT_PARAM = {"max": "level", "min": "level", "compliance": "level", "hbd_level": "level",
+                "jump_up": "ratio", "jump_down": "ratio", "slope": "min_slope", "noise": "ratio"}
+
+
+def _event(x, y, kind, value, which="first", timing="event"):
+    """x of the first (last) event of one criterion on |y| (the Event extraction's detector)."""
+    from .extract import detect_event
+    kind = _choice(kind, tuple(_EVENT_PARAM), "event kind")
+    ev = detect_event(_arr(x), _arr(y), [{"kind": kind, _EVENT_PARAM[kind]: float(value)}],
+                      _choice(which, ("first", "last"), "event which"), "up",
+                      _choice(timing, ("event", "onset", "interp"), "event timing"))
+    if not ev["event"]:
+        raise _NotFound(f"no {kind} event")
+    return float(ev["x"])
 
 
 def _slope(x, y, lo, hi):
@@ -232,7 +256,7 @@ FUNCTIONS = {
     "argmax": _argf(np.nanargmax), "argmin": _argf(np.nanargmin), "first": _first, "last": _last,
     "count": _count, "len": _len, "at": _at,
     # interpolation (same per-pair lin/log rule as the built-in recipes)
-    "value_at": _value_at, "x_at": _x_at,
+    "value_at": _value_at, "x_at": _x_at, "event": _event,
     # straight-line fits over an x window
     "slope": _slope, "intercept": _intercept, "root": _root, "steepest": _steepest,
 }
@@ -249,7 +273,9 @@ SIGNATURES = {
     "argmax": "argmax(a): index of the largest value", "argmin": "argmin(a): index of the smallest value",
     "first": "first(cond): index of the first true value", "last": "last(cond): index of the last true value",
     "count": "count(cond): number of true values", "len": "len(a): number of points", "at": "at(a, i): a[i]",
-    "value_at": "value_at(x, y, x0): y at x = x0 (interpolated)", "x_at": "x_at(x, y, y0, 'first'|'last'): x where y crosses y0",
+    "value_at": "value_at(x, y, x0, ymode, xmode, N): y at x = x0, interpolated; modes 'auto'|'lin'|'log'; N >= 2 allows extrapolation through N end points",
+    "x_at": "x_at(x, y, y0, 'first'|'last'|'nearest', near, ymode, xmode, N): x where y crosses y0 (the crossing nearest x = near)",
+    "event": "event(x, y, kind, value, 'first'|'last', 'event'|'onset'|'interp'): x of an event on |y|; kind 'jump_up'|'jump_down' (ratio), 'compliance'|'max'|'min'|'hbd_level' (level), 'slope' (min slope), 'noise' (ratio)",
     "slope": "slope(x, y, lo, hi): slope of the line fitted for lo <= x <= hi",
     "intercept": "intercept(x, y, lo, hi): y at x = 0 of that line", "root": "root(x, y, lo, hi): x where that line crosses y = 0",
     "steepest": "steepest(x, y, n): start index of the n-point window with the largest slope",
@@ -459,7 +485,10 @@ def run(r: dict, curve: dict, params: dict | None = None, trace: bool = False) -
     if x.size > 1 and np.any(np.diff(x) < 0) and not np.all(np.diff(x) <= 0):
         o = np.argsort(x, kind="stable")  # a sweep measured out of order: in x order
         x, y = x[o], y[o]
-    p = {**c.get("params", {}), **{k: v for k, v in (params or {}).items() if k in c.get("params", {})}}
+    p = dict(c.get("params", {}))
+    for k, v in (params or {}).items():  # a window's value replaces the default only if it is a number
+        if k in p and not isinstance(v, bool) and isinstance(v, (int, float)) and math.isfinite(v):
+            p[k] = v
     env = {"x": x, "y": y, "n": float(x.size), "pi": math.pi, "e": math.e, "inf": math.inf, "nan": math.nan,
            **{k: float(v) for k, v in p.items()}}
     attrs = curve.get("attrs", {})
@@ -502,6 +531,8 @@ def run(r: dict, curve: dict, params: dict | None = None, trace: bool = False) -
         return missing(f"{step}: {e}", **method)
     except (ValueError, TypeError, IndexError, ZeroDivisionError, OverflowError, np.linalg.LinAlgError) as e:
         return missing(f"{step}: {e}", **method)
+    except Exception as e:  # anything else fails this curve, never the whole extraction
+        return missing(f"{step}: {type(e).__name__}: {e}", **method)
 
 
 def _describe(v) -> dict:

@@ -4,6 +4,7 @@
 // overrides the source everywhere (graphs, filters, analyses). Every change is one db.* command,
 // so one undo step, whatever its size; rules keep who, when and how many values they changed.
 
+import {csvCell} from "../xlsx.ts"
 import {attr, data, DB_LEVELS, ensureArrays, fmt, itemKey, scalarOf, selection, setSelection, visibleIds} from "../data.ts"
 import {newId, store, type DatabaseWin, type DbColumn, type DbLevel} from "../store.ts"
 import {app, emit, showWindow, type WinView} from "./app.ts"
@@ -101,7 +102,6 @@ export function parseCsv(text: string): string[][] {
   return rows
 }
 
-const csvCell = (v: any) => { const s = v === null || v === undefined ? "" : String(v); return /[",\n;]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s }
 
 export function tableCsv(t: DbTable): string {
   const cols = [...IDENTITY[t.level], ...t.source, ...t.extracted, ...t.manual.map(c => c.name)]

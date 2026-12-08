@@ -167,9 +167,16 @@ def create_app(cfg: Config, proxy_secret: str | None, web_dist: Path | None = No
     async def data_upload(request: Request, files: list[UploadFile] = File(...)):
         """Add HDF5 files to the data folder (uploads/<user>/). Each file is checked first."""
         u = user_of(request)
+        limit = int(cfg.server.get("upload_limit_mb", 200)) * 1024 * 1024
         added, errors = [], []
         for f in files:
-            content = await f.read()
+            if f.size is not None and f.size > limit:
+                errors.append({"file": f.filename, "error": f"larger than the {limit >> 20} MB limit"})
+                continue
+            content = await f.read(limit + 1)
+            if len(content) > limit:
+                errors.append({"file": f.filename, "error": f"larger than the {limit >> 20} MB limit"})
+                continue
             try:
                 added.append(await run_in_threadpool(infra.data.upload, u, f.filename or "file.h5", content))
             except ValueError as e:
@@ -322,7 +329,7 @@ def create_app(cfg: Config, proxy_secret: str | None, web_dist: Path | None = No
                     keep[i] = False
             a = {**m["attrs"], **((attrs or {}).get(cid) or {})}
             out.append({"id": cid, "attrs": a, "arrays": {k: v[keep] for k, v in arrs.items()},
-                        "x": x, "y": y, "xname": x, "yname": y})
+                        "x": x, "y": y, "xname": x, "yname": y, "units": m.get("units") or {}})
         return out
 
     @app.post("/api/ws/{session}/clean")
@@ -413,6 +420,8 @@ def create_app(cfg: Config, proxy_secret: str | None, web_dist: Path | None = No
                 rows.append({"id": c["id"], **v.to_dict()})
             vals = [r["value"] for r in rows if r["value"] is not None]
             unit = extract.RECIPES[recipe]["unit"] if isinstance(recipe, str) else recipe.get("unit", "")
+            # Interp and Event: the unit of the axis they return, from the curves
+            unit = unit or next((r["method"].get("unit") for r in rows if r["method"].get("unit")), "")
             return {"recipe": b["recipe"], "unit": unit, "rows": rows, "stats": stats.describe(vals)}
 
         return await run_in_threadpool(work)
@@ -560,7 +569,7 @@ def create_app(cfg: Config, proxy_secret: str | None, web_dist: Path | None = No
                     raise ValueError(f"unknown recipe {a['recipe']} (recipes: {', '.join([*extract.RECIPES, *mine])})")
                 recipe = a["recipe"] if a["recipe"] in extract.RECIPES else recipes_mod.compile_recipe(mine[a["recipe"]], extract.RECIPES)
                 # among the given curves (or all), those the recipe runs on, as in an extraction window
-                sel = extract.recipe_curves(recipe, [metas[i] for i in (a.get("ids") or ids) if i in metas])
+                sel = extract.recipe_curves(recipe, [metas[i] for i in (a.get("ids") or ids) if i in metas], a.get("params"))
                 return {c["id"]: extract.run_any(recipe, c, a.get("params") or None).to_dict()["value"]
                         for c in get_curves(h, sel, excl, attrs=attrs)}
             if method == "analyse":
@@ -660,13 +669,14 @@ def create_app(cfg: Config, proxy_secret: str | None, web_dist: Path | None = No
                         await socket.send_json({"type": "error", "code": "readonly", "seq": msg.get("seq")})
                         continue
                     try:
-                        last, stored = await run_in_threadpool(h.sync, msg["seq"], msg.get("commands", []), msg.get("state"),
-                                                               msg.get("history"))
+                        last, stored, state_ok = await run_in_threadpool(
+                            h.sync, msg["seq"], msg.get("commands", []), msg.get("state"), msg.get("history"),
+                            msg.get("patch"), msg.get("versions"))
                     except (ValueError, KeyError, TypeError) as e:
                         await socket.send_json({"type": "error", "code": "bad-sync", "message": str(e), "seq": msg.get("seq")})
                         continue
                     schedule_write_back(h)
-                    await socket.send_json({"type": "ack", "seq": last, "history": stored})
+                    await socket.send_json({"type": "ack", "seq": last, "history": stored, "state": state_ok})
         except WebSocketDisconnect:
             pass
 

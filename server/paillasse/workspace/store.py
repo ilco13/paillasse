@@ -81,6 +81,51 @@ def migrate(c: sqlite3.Connection) -> None:
         c.commit()
 
 
+def apply_patch(doc, ops: list[dict]):
+    """Apply a patch from the browser (web/src/history.ts): {p: path, v: value} sets (creating
+    missing parents), {p: path, d: 1} deletes an object key, {p: path, t: n} truncates an array.
+    The document is changed in place and returned."""
+    holder = {"r": doc}
+    for op in ops:
+        path = ["r", *op["p"]]
+        node = holder
+        for i, k in enumerate(path[:-1]):
+            nxt = node[k] if (isinstance(node, dict) and k in node) or (isinstance(node, list) and isinstance(k, int) and k < len(node)) else None
+            if not isinstance(nxt, (dict, list)):
+                nxt = [] if isinstance(path[i + 1], int) else {}
+                _put(node, k, nxt)
+            node = nxt
+        last = path[-1]
+        if "v" in op:
+            _put(node, last, op["v"])
+        elif op.get("d") == 1:
+            if not isinstance(node, dict):
+                raise ValueError("bad patch: delete in an array")
+            node.pop(last, None)
+        elif "t" in op:
+            arr = node[last]
+            if not isinstance(arr, list):
+                raise ValueError("bad patch: truncate on something that is not an array")
+            del arr[int(op["t"]):]
+        else:
+            raise ValueError("bad patch operation")
+    return holder["r"]
+
+
+def _put(node, k, v):
+    if isinstance(node, list):
+        k = int(k)
+        if k < len(node):
+            node[k] = v
+        elif k == len(node):
+            node.append(v)
+        else:
+            node.extend([None] * (k - len(node)))
+            node.append(v)
+    else:
+        node[k] = v
+
+
 @dataclass
 class Handle:
     owner: str
@@ -98,6 +143,8 @@ class Handle:
     _metas: list | None = None  # curve_metas, parsed once (invalidated when curves are added)
     _metas_by_id: dict | None = None
     write_s: float = 0.0  # how long the last write-back took
+    # state parts as last received whole or patched, with their version: a patch applies to them
+    _state_cache: dict = field(default_factory=dict)
 
     @property
     def key(self) -> str:
@@ -189,13 +236,22 @@ class Handle:
             return [{"path": p, "hash": h, "first_loaded": t} for p, h, t in self.conn.execute("SELECT * FROM sources").fetchall()]
 
     # -- commands and state -----------------------------------------------------
-    def sync(self, seq: int, commands: list[dict], state: dict | None, history: dict | None = None) -> tuple[int, bool]:
+
+    def sync(self, seq: int, commands: list[dict], state: dict | None, history: dict | None = None,
+             patch: dict | None = None, versions: dict | None = None) -> tuple[int, bool, bool]:
         """Append commands (idempotent by seq), store the document state and the changed part of
-        the undo history. Returns the last seq and whether the history was stored: it is refused,
-        and nothing of it written, when it would leave a gap (the browser then sends all of it)."""
+        the undo history. Returns the last seq, whether the history was stored (it is refused,
+        and nothing of it written, when it would leave a gap: the browser then sends all of it),
+        and whether the state patches applied.
+
+        State parts come whole (`state`, with their version in `versions`) or as a patch on the
+        version the server holds (`patch` = {key: {from, ops}}, ops as in web/src/history.ts). A
+        patch on another version is refused, nothing of it applied: the browser then sends the
+        part whole."""
         self._check_write()
         now = time.strftime("%Y-%m-%d %H:%M:%S")
         stored = True
+        state_ok = True
         with self.lock, self.conn:
             for i, cmd in enumerate(commands):
                 s = int(cmd.get("seq", seq - len(commands) + 1 + i))
@@ -203,12 +259,28 @@ class Handle:
             if state is not None:
                 for k, v in state.items():
                     self.conn.execute("INSERT OR REPLACE INTO state VALUES (?, ?)", (k, json.dumps(v)))
+                    ver = (versions or {}).get(k)
+                    self._state_cache[k] = (int(ver), v) if isinstance(ver, int) else None
+            for k, p in (patch or {}).items():
+                cached = self._state_cache.get(k)
+                if not cached or cached[0] != int(p["from"]):
+                    state_ok = False
+                    continue
+                try:
+                    v = apply_patch(cached[1], p["ops"])
+                except (ValueError, KeyError, TypeError, IndexError):
+                    # the copy may be half changed: forget it, the browser sends the part whole
+                    self._state_cache.pop(k, None)
+                    state_ok = False
+                    continue
+                self.conn.execute("INSERT OR REPLACE INTO state VALUES (?, ?)", (k, json.dumps(v)))
+                self._state_cache[k] = (int(p["from"]) + 1, v)
             if history is not None:
                 stored = self._store_history(history)
             row = self.conn.execute("SELECT MAX(seq) FROM commands").fetchone()
             self.last_seq = int(row[0] or 0)
         self.dirty = True
-        return self.last_seq, stored
+        return self.last_seq, stored, state_ok
 
     def _store_history(self, history: dict) -> bool:
         """history = {from, steps, n, pos}: steps replace entries from `from` on; the history has n

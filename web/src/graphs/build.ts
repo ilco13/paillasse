@@ -746,3 +746,107 @@ export function smartDefaults(ids: string[], type?: GraphWin["type"]): Partial<G
   if (meas.size > 1 || units.size > 1) out.title += " (mixed measurements)"
   return out
 }
+
+// ------------------------------------------------------------------ data export (Excel)
+
+export interface DataTable { name: string; columns: string[]; rows: (number | string | boolean | null)[][]; note?: string }
+
+/** What a graph shows, as tables, for File › Export graph data: an XY graph gives its points (one
+ * row per point, with the curve's identity and the fields that style or group it), plus a wide
+ * table when every curve shares the same x, plus one row per curve; a box plot or distribution
+ * gives one value per unit (with the plotting position and the scale value for a distribution)
+ * and the statistics per group; a wafer map gives one value per die. `only` keeps those curves
+ * (the selection), `points` those points (point selection), both in the graph's own terms. */
+export function graphTables(w: GraphWin, doc: Doc = store.doc, only?: Set<string>, points?: Map<string, Set<number>>): DataTable[] {
+  const errors: Record<string, string> = {}
+  const g = checkFields(w, errors)
+  let ids = graphIds(w, doc)
+  if (only) ids = ids.filter(id => only.has(id))
+  const ident = ["lot", "wafer", "die", "device", "release"]
+  const styleFields = [...new Set([w.colourBy, w.lineBy, w.markerBy, w.panelsBy, ...g.groups, ...g.unit]
+    .map(f => f.trim()).filter(f => f && !ident.includes(f)))]
+  const idCols = (id: string) => [...ident.map(f => attr(id, f, doc) ?? null), ...styleFields.map(f => {
+    const v = attr(id, f, doc) ?? scalarOf(id, f, doc).v
+    return v === undefined ? null : typeof v === "number" || typeof v === "string" || typeof v === "boolean" ? v : String(v)
+  })]
+  const idHead = [...ident, ...styleFields]
+  const ex = (id: string) => !!doc.excluded[id]
+  if (w.type === "box" || w.type === "cdf" || w.type === "wafer") {
+    const sub = {...w, __ids: ids} as any
+    const {units} = unitValues(sub, doc, errors)
+    const yName = exprLabel(w.y, unitFor(w.y, ids))
+    if (w.type === "wafer") {
+      const rows = units.map(u => [...idCols(u.ids[0]), Number(attr(u.ids[0], "die_x", doc)), Number(attr(u.ids[0], "die_y", doc)), u.value, u.ids.length, ex(u.ids[0])])
+      return [{name: "Dies", columns: [...idHead, "die_x", "die_y", yName, "curves", "excluded"], rows}]
+    }
+    const grp = (u: UnitVal) => u.sub ? `${u.group} · ${u.sub}` : u.group
+    const values: DataTable = {name: "Values", columns: ["group", ...idHead, "unit", yName, `curves (${w.stat})`, "excluded"], rows: []}
+    if (w.type === "cdf") values.columns.splice(values.columns.length - 2, 0, "rank", "F (Bernard)", `${w.prob} scale`)
+    const tr = (F: number) => w.prob === "normal" ? probit(F) : w.prob === "weibull" ? Math.log(-Math.log(1 - F)) : F * 100
+    const xlog = w.prob === "weibull" || w.xlog
+    const stats: DataTable = {name: "Statistics", columns: ["group", "N", "mean", "median", "σ", "min", "q1", "q3", "max", "excluded"], rows: []}
+    for (const gname of sortCats(units.map(grp))) {
+      const us = units.filter(u => grp(u) === gname)
+      const kept = us.filter(u => !u.excluded && (w.type !== "cdf" || !xlog || u.value > 0)).sort((a, b) => a.value - b.value)
+      const rank = new Map(kept.map((u, i) => [u, i + 1]))
+      for (const u of [...kept, ...us.filter(u => !rank.has(u))]) {
+        const r = rank.get(u)
+        const label = g.unit.length ? u.key : curveLabel(u.ids[0])
+        const row: (number | string | boolean | null)[] = [gname, ...idCols(u.ids[0]), label, u.value]
+        if (w.type === "cdf") {
+          const F = r ? (r - 0.3) / (kept.length + 0.4) : null
+          row.push(r ?? null, F, F === null ? null : tr(F))
+        }
+        row.push(u.ids.length, u.excluded)
+        values.rows.push(row)
+      }
+      const q = quantiles(kept.map(u => u.value))
+      stats.rows.push([gname, q.N, q.mean, q.median, q.sigma, q.min, q.q1, q.q3, q.max, us.length - kept.length])
+    }
+    return [values, stats]
+  }
+  // XY: points as drawn (expressions evaluated, excluded points left out, log axes keep positives)
+  const hasY2 = !!w.y2.trim()
+  const ux = unitFor(w.x, ids)
+  let uy = "", uy2 = ""
+  try { uy = unitFor(w.y, ids); uy2 = unitFor(w.y2, ids) } catch { /* no unit */ }
+  const head = [exprLabel(w.x, ux), exprLabel(w.y, uy), ...(hasY2 ? [exprLabel(w.y2, uy2)] : [])]
+  const sig = evalSig(doc)
+  const pointsT: DataTable = {name: "Points", columns: ["curve", ...idHead, "point", ...head, "excluded curve"], rows: []}
+  const curvesT: DataTable = {name: "Curves", columns: ["curve", ...idHead, "points", "excluded"], rows: []}
+  const series: {id: string; x: number[]; y: number[]}[] = []
+  for (const id of ids) {
+    const ca = curveArrays(id, doc)
+    if (!ca) continue
+    const rx = evalAxis(id, w.x, ca.arrays, doc, sig), ry = evalAxis(id, w.y, ca.arrays, doc, sig)
+    const ry2 = hasY2 ? evalAxis(id, w.y2, ca.arrays, doc, sig) : null
+    const at = (v: any, i: number) => v instanceof Float64Array ? v[i] : typeof v === "number" ? v : NaN
+    const n = rx.v instanceof Float64Array ? rx.v.length : ry.v instanceof Float64Array ? ry.v.length : 1
+    const pts = points?.get(id)
+    const label = curveLabel(id)
+    const idc = idCols(id)
+    const s = {id, x: [] as number[], y: [] as number[]}
+    for (let i = 0; i < n; i++) {
+      const xv = at(rx.v, i), yv = at(ry.v, i)
+      if (!Number.isFinite(xv) || !Number.isFinite(yv) || (w.xlog && xv <= 0) || (w.ylog && yv <= 0)) continue
+      const p = ca.index[i] ?? i
+      if (pts && !pts.has(p)) continue
+      const row: (number | string | boolean | null)[] = [label, ...idc, p, xv, yv]
+      if (hasY2) row.push(at(ry2!.v, i))
+      row.push(ex(id))
+      pointsT.rows.push(row)
+      s.x.push(xv); s.y.push(yv)
+    }
+    if (!s.x.length) continue
+    series.push(s)
+    curvesT.rows.push([label, ...idc, s.x.length, ex(id)])
+  }
+  const out = [pointsT, curvesT]
+  // a wide table when every curve has the same x values: x, then one column per curve
+  if (series.length > 1 && series.length <= 16_000 && series.every(s => s.x.length === series[0].x.length && s.x.every((v, i) => v === series[0].x[i]))) {
+    const names = series.map(s => curveLabel(s.id))
+    out.splice(1, 0, {name: "Wide", columns: [head[0], ...names], rows: series[0].x.map((x, i) => [x, ...series.map(s => s.y[i])]),
+      note: "every curve shares the same x"})
+  }
+  return out
+}

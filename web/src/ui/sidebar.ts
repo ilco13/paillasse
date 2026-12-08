@@ -9,7 +9,7 @@ import {h, promptDialog} from "./dom.ts"
 import {field} from "./fields.ts"
 import {DRAG_TYPE} from "./graphview.ts"
 import {graphIds} from "../graphs/build.ts"
-import {RECIPES} from "./extraction.ts"
+import {RECIPES, columnOf} from "./extraction.ts"
 
 export const browser = {text: "", tree: false}
 
@@ -216,22 +216,7 @@ function settingsTab() {
     box.append(field({label: "Selection", kind: "filter", value: e.selection, ids, apply: v => set({selection: v})}))
     box.append(field({label: "Group by", kind: "groupby", value: e.groupBy, ids, apply: v => set({groupBy: v})}))
     box.append(h("p", {class: "muted"}, RECIPES[e.recipe]?.label ?? ""))
-    // the recipe's numeric parameters (defaults from the recipe; a changed one is kept in the window)
-    const defaults = Object.entries(RECIPES[e.recipe]?.params ?? {}).filter(([, v]) => typeof v === "number") as [string, number][]
-    if (defaults.length) {
-      box.append(h("div", {class: "section"}, "Parameters"))
-      for (const [k, d] of defaults) {
-        const cur = e.params?.[k] ?? d
-        const inp = h("input", {type: "number", step: "any", value: String(cur), "data-param": k, style: {width: "8em"},
-          onchange: () => {
-            const v = Number(inp.value)
-            const params = {...(e.params ?? {})}
-            if (!Number.isFinite(v) || v === d) delete params[k]; else params[k] = v
-            set({params})
-          }}) as HTMLInputElement
-        box.append(h("label", {class: "row"}, h("code", {}, k), inp, cur !== d ? h("span", {class: "muted"}, `default ${d}`) : ""))
-      }
-    }
+    box.append(recipeParams(e, params => set({params})))
   } else if (w.kind === "tddb") {
     const t = w as TddbWin
     box.append(h("b", {}, t.title))
@@ -244,6 +229,70 @@ function settingsTab() {
     box.append(h("p", {class: "muted"}, "Model options are in the window's own bar. The JEDEC preset restores the defaults; a changed default is labelled \"not per JEDEC\" in the checks. Overridden detections: ",
       String(Object.keys(t.overrides).length), "."))
   }
+  return box
+}
+
+// ------------------------------------------------------------------ recipe parameters
+
+/** The recipe's parameters (defaults from the recipe; a changed one is kept in the window):
+ * numbers, choices, texts, and the criteria list of an Event extraction. */
+export function recipeParams(e: ExtractionWin, apply: (p: Record<string, any>) => void): HTMLElement {
+  const box = h("div", {})
+  const r = RECIPES[e.recipe]
+  const defaults: Record<string, any> = r?.params ?? {}
+  const choices: Record<string, string[]> = r?.choices ?? {}
+  if (!Object.keys(defaults).length) return box
+  box.append(h("div", {class: "section"}, "Parameters"))
+  const cur = (k: string) => e.params?.[k] ?? defaults[k]
+  const change = (k: string, v: any) => {
+    const params = {...(e.params ?? {})}
+    if (v === undefined || JSON.stringify(v) === JSON.stringify(defaults[k])) delete params[k]; else params[k] = v
+    apply(params)
+  }
+  const note = (k: string) => JSON.stringify(cur(k)) !== JSON.stringify(defaults[k]) ? h("span", {class: "muted"}, `default ${typeof defaults[k] === "object" ? "…" : String(defaults[k]) || "—"}`) : ""
+  const meas = [...new Set([...data.metas.values()].map(m => String(m.attrs.meas ?? "")).filter(Boolean))].sort()
+  for (const [k, d] of Object.entries(defaults)) {
+    if (k === "criteria") { box.append(criteriaEditor(cur(k) ?? [], r?.criteria_kinds ?? {}, v => change(k, v)), note(k)); continue }
+    let inp: HTMLElement
+    if (choices[k]) {
+      inp = h("select", {"data-param": k, onchange: (ev: Event) => change(k, (ev.target as HTMLSelectElement).value)},
+        ...choices[k].map(c => h("option", {value: c, selected: c === cur(k)}, c)))
+    } else if (typeof d === "number") {
+      const i = h("input", {type: "number", step: "any", value: String(cur(k)), "data-param": k, style: {width: "8em"},
+        onchange: () => { const v = Number(i.value); change(k, Number.isFinite(v) ? v : undefined) }}) as HTMLInputElement
+      inp = i
+    } else {
+      const i = h("input", {type: "text", value: String(cur(k) ?? ""), "data-param": k, style: {width: "10em"},
+        list: k === "meas" ? "recipe-meas" : undefined, placeholder: k === "name" ? "automatic" : "",
+        onchange: () => change(k, i.value.trim())}) as HTMLInputElement
+      inp = i
+    }
+    box.append(h("label", {class: "row"}, h("code", {}, k), inp, note(k)))
+  }
+  box.append(h("datalist", {id: "recipe-meas"}, ...meas.map(m => h("option", {value: m}))))
+  if (r?.op === "interp" || r?.op === "event") box.append(h("p", {class: "muted"}, `Values are kept as the attribute ${columnOf(e)} (set name to choose).`))
+  return box
+}
+
+/** The criteria of an Event extraction: one row each (kind and its numeric settings), any of
+ * them firing makes the event; the earliest (or latest) wins, ties go to the first in the list. */
+function criteriaEditor(list: any[], CRITERIA: Record<string, Record<string, number>>, apply: (v: any[]) => void): HTMLElement {
+  const box = h("div", {class: "criteria", "data-param": "criteria"})
+  list.forEach((c, i) => {
+    const row = h("div", {class: "row"},
+      h("select", {"aria-label": `criterion ${i + 1}`, onchange: (ev: Event) => {
+        const kind = (ev.target as HTMLSelectElement).value
+        apply(list.map((x, j) => j === i ? {kind, ...(CRITERIA[kind] ?? {})} : x))
+      }}, ...Object.keys(CRITERIA).map(k => h("option", {value: k, selected: k === c.kind}, k))))
+    for (const [f, d] of Object.entries(CRITERIA[c.kind] ?? {})) {
+      const inp = h("input", {type: "number", step: "any", value: String(c[f] ?? d), "aria-label": f, title: f, style: {width: "6em"},
+        onchange: () => { const v = Number(inp.value); if (Number.isFinite(v)) apply(list.map((x, j) => j === i ? {...x, [f]: v} : x)) }}) as HTMLInputElement
+      row.append(h("span", {class: "muted"}, f), inp)
+    }
+    row.append(h("button", {title: "Remove", disabled: list.length === 1, onclick: () => apply(list.filter((_, j) => j !== i))}, "✕"))
+    box.append(row)
+  })
+  box.append(h("button", {onclick: () => apply([...list, {kind: "jump_down", ...CRITERIA.jump_down}])}, "Add criterion"))
   return box
 }
 

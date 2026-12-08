@@ -147,6 +147,15 @@ def test_upload_checks_files_and_adds_them_to_the_data_folder(client, files, tmp
     with h5py.File(empty, "w") as f:
         f.create_group("W01")
     assert "no wafer group with measurements" in up("empty.h5", empty.read_bytes())["errors"][0]["error"]
+    old = client.cfg.server.get("upload_limit_mb")
+    client.cfg.server["upload_limit_mb"] = 0  # the server enforces the limit, not only the browser
+    try:
+        assert "larger than the 0 MB limit" in up("big.h5", src.read_bytes())["errors"][0]["error"]
+    finally:
+        if old is None:
+            client.cfg.server.pop("upload_limit_mb")
+        else:
+            client.cfg.server["upload_limit_mb"] = old
     listed = {f["path"]: f for f in client.get("/api/data/files", headers=H).json()["files"]}
     assert listed["data/uploads/alice/HCI_run_1.h5"]["source"] == "data" and "data/uploads/alice/notes.h5" not in listed
     assert not list((client.cfg.hdf5_dir / "uploads" / "alice").glob("*.part"))

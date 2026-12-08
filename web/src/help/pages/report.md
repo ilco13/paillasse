@@ -31,3 +31,17 @@ The picture holds every plot of the window as on screen: panels side by side wit
 {{command:graph.copy}}
 {{command:graph.export_svg}}
 {{command:graph.export_png}}
+
+## Graph data to Excel {#excel}
+
+**File › Export graph data to Excel…** writes what the active window shows as an .xlsx workbook, in a form that fits the window:
+
+- **XY graph**: a **Points** sheet, one row per point as drawn (the x and y expressions evaluated, excluded points left out, only positive values on a log axis), with the curve's lot, wafer, die, device and release and the fields that colour, style, panel or group it. A **Curves** sheet has one row per curve. When every curve has the same x values (a sweep), a **Wide** sheet also gives x and then one column per curve.
+- **Box plot and distribution**: a **Values** sheet, one value per unit (per curve, or per the unit fields of *Group by*, with the unit statistic), its group and whether it is excluded. For a distribution it adds the rank, the plotting position (Bernard) and the value on the probability scale. A **Statistics** sheet gives N, mean, median, σ, min, quartiles and max per group.
+- **Wafer map**: one row per die, with its coordinates and value.
+- **Extraction window**: the table (value, how it was obtained, reason) and the statistics per group.
+- **TDDB, EM, degradation, NVM**: the devices (time, failed or censored, status, criterion, in fit) and the result tables.
+
+When curves or points are selected in a graph, you choose between **the selection** (the selected curves, or for an XY graph the selected points) and **everything**. An **About** sheet records the window, its axes, filter and grouping, and when it was exported. Sheets are cut at Excel's limit of 1 048 575 rows, with a warning.
+
+{{command:graph.export_data}}

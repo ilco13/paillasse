@@ -37,9 +37,11 @@ def detect_all(curves: list[dict], jedec: dict, options: dict) -> list[dict]:
         row = {"id": c["id"], "lot": a.get("lot"), "wafer": a.get("wafer"), "device": a.get("device"),
                "V": float(a.get("V_stress", a.get("J_stress", 0.0))), "T": a.get("T"), "area": a.get("area_cm2"),
                "t": ev["x"], "failed": bool(ev["event"]), "criterion": ev.get("criterion"),
-               "criteria_fired": ev.get("criteria_fired"), "auto": {"t": ev["x"], "failed": bool(ev["event"])}}
+               "criteria_fired": ev.get("criteria_fired"), "status": ev.get("status"), "fuse_t": ev.get("fuse_x"),
+               "auto": {"t": ev["x"], "failed": bool(ev["event"]), "status": ev.get("status")}}
         if override:
-            row.update(t=override["t"], failed=override["failed"], manual=True)
+            row.update(t=override["t"], failed=override["failed"], manual=True,
+                       status=("jump" if override["failed"] else "censored"))
         row["mode"] = stress
         if stress == "CCS" and row["t"] is not None:
             row["Qbd"] = float(a.get("J_stress", 0.0)) * row["t"]  # C/cm²: charge to breakdown
@@ -60,7 +62,13 @@ def analyse(curves: list[dict], jedec: dict, options: dict) -> dict:
     mode = modes.pop() if modes else "CVS"
     if mode == "RAMP":
         opts["use_area"] = None  # VBD at a failure fraction, on the tested area
-    rows_ok = [r for r in rows if r["t"] and r["t"] > 0]
+    # initial failures (already broken at the first point) are not wear-out: JESD35/JESD92 report
+    # them separately and leave them out of the fit, unless the user asks to keep them
+    n_initial = sum(r.get("status") == "initial" for r in rows)
+    keep_initial = opts.get("initial") == "include"
+    for r in rows:
+        r["in_fit"] = bool(r["t"] and r["t"] > 0 and (keep_initial or r.get("status") != "initial"))
+    rows_ok = [r for r in rows if r["in_fit"]]
     if not rows_ok:
         return {"error": "no devices with a usable time", "rows": rows}
     lots = sorted({r["lot"] for r in rows_ok}) if opts["per_lot"] else ["all"]
@@ -184,7 +192,12 @@ def analyse(curves: list[dict], jedec: dict, options: dict) -> dict:
         "V_ref": vref, "voltages": voltages, "level": level, "n": int(d.t.size), "n_fail": n_fail,
         "use": {"V": use_v, "area_cm2": opts.get("use_area"), "ppm": opts["ppm"], "area_test_cm2": a_test},
         "plot": plot, "warnings": warnings,
+        "n_initial": n_initial, "initial": "included in the fit" if keep_initial else "left out of the fit",
+        "status_counts": {k: sum(r.get("status") == k for r in rows) for k in ("initial", "jump", "drop", "jump then drop", "censored")},
     }
+    if n_initial:
+        warnings.append(f"{n_initial} initial failure(s) (already broken at the first point): "
+                        + ("kept in the fit at their first time." if keep_initial else "left out of the fit and reported here."))
     from .jedec import tddb_checks
     result["checks"] = tddb_checks(result, jedec, opts)
     return result
