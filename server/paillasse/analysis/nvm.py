@@ -52,33 +52,48 @@ def endurance(curves: list[dict], o: dict) -> dict | None:
     cyc = sorted({float(x) for c in cells for x in c["cycles"]})
     per_state = {s: [] for s in states}
     win_rows = []
+    # a cell without both states has no window: it is left out (its states still count per state)
+    cells_all = cells
+    cells = [c for c in cells if hi in c["states"] and (lo is None or lo in c["states"])]
+    if not cells:
+        return None
     for c in cells:
         w = level(hi, c["states"][hi]) - level(lo, c["states"][lo]) if lo else level(hi, c["states"][hi])
         c["window"] = w
         win_rows.append(w)
+    for c in cells_all:  # cells are measured at their own checkpoints: values are looked up by cycle count
+        c["at"] = {float(x): i for i, x in enumerate(c["cycles"])}
+
+    def at(c, arr, n):
+        i = c["at"].get(n)
+        return None if i is None or i >= len(arr) or not math.isfinite(float(arr[i])) else float(arr[i])
+
     checkpoints = []
     for k, n in enumerate(cyc):
         row = {"cycles": n}
         for s in states:
-            vals = [float(c["states"][s][k]) for c in cells if s in c["states"] and k < c["cycles"].size]
+            vals = [v for c in cells_all if s in c["states"] for v in [at(c, c["states"][s], n)] if v is not None]
             row[s] = stats.describe(vals)
             per_state[s].append(row[s].get("mean"))
-        ws = [float(c["window"][k]) for c in cells if k < c["window"].size]
+        ws = [v for c in cells for v in [at(c, c["window"], n)] if v is not None]
         row["window"] = stats.describe(ws)
         row["fail_bits"] = int(sum(1 for v in ws if v < o["window_min"]))
         checkpoints.append(row)
     # closure per decade: window = w0 − c·log10(cycles), per state too
     lc = np.log10(np.maximum(np.concatenate([c["cycles"] for c in cells]), 1))
     wall = np.concatenate([c["window"] for c in cells])
+    fin = np.isfinite(lc) & np.isfinite(wall)
+    lc, wall = lc[fin], wall[fin]
     slope, w0 = np.polyfit(lc, wall, 1)
     resid = wall - (w0 + slope * lc)
     se = math.sqrt(float(resid @ resid) / max(wall.size - 2, 1) / float(np.sum((lc - lc.mean()) ** 2)))
     z = sps.norm.ppf(0.5 + o["level"] / 2)
     per_state_slope = {}
     for s in states:
-        ys = np.concatenate([level(s, c["states"][s]) for c in cells if s in c["states"]])
-        xs = np.concatenate([np.log10(np.maximum(c["cycles"], 1)) for c in cells if s in c["states"]])
-        per_state_slope[s] = float(np.polyfit(xs, ys, 1)[0])
+        ys = np.concatenate([level(s, c["states"][s]) for c in cells_all if s in c["states"]])
+        xs = np.concatenate([np.log10(np.maximum(c["cycles"], 1)) for c in cells_all if s in c["states"]])
+        f = np.isfinite(xs) & np.isfinite(ys)
+        per_state_slope[s] = float(np.polyfit(xs[f], ys[f], 1)[0]) if np.unique(xs[f]).size > 1 else None
     # odd vs even
     parity = None
     odd = [c for c in cells if c["parity"] == "odd"]
@@ -98,7 +113,8 @@ def endurance(curves: list[dict], o: dict) -> dict | None:
                  "label": "not per JEDEC (extrapolated beyond the tested cycles)" if n_lim > max(cyc) else "within the tested range"}
     # distributions at a few checkpoints: first, each decade, last
     picks = sorted({0, len(cyc) - 1} | {int(np.argmin(np.abs(np.log10(np.maximum(cyc, 1)) - d))) for d in range(0, int(math.log10(max(cyc))) + 1)})
-    dists = [{"cycles": cyc[k], "values": {s: sorted(float(c["states"][s][k]) for c in cells if s in c["states"]) for s in states}} for k in picks]
+    dists = [{"cycles": cyc[k], "values": {s: sorted(v for c in cells_all if s in c["states"] for v in [at(c, c["states"][s], cyc[k])] if v is not None)
+                                           for s in states}} for k in picks]
     ncol = int(math.ceil(math.sqrt(len(cells))))
     amap = [{"id": c["id"], "cell": c["cell"], "row": i // ncol, "col": i % ncol, "window": float(c["window"][-1]),
              "fail": bool(c["window"][-1] < o["window_min"])} for i, c in enumerate(sorted(cells, key=lambda c: str(c["cell"])))]
@@ -117,8 +133,14 @@ def retention(curves: list[dict], o: dict) -> dict | None:
         T = a.get("bake_T", a.get("T"))
         if T is None:
             continue
-        rows.append({"id": c["id"], "cell": a.get("cell", a.get("device")), "T": float(T), "history": a.get("history", "fresh"),
-                     "state": a.get("state"), "t": np.asarray(c["arrays"][c["xname"]], float), "v": np.asarray(c["arrays"][c["yname"]], float)})
+        t, v = np.asarray(c["arrays"][c["xname"]], float), np.asarray(c["arrays"][c["yname"]], float)
+        ok = np.isfinite(t) & np.isfinite(v)  # a missing read-out is dropped, not the cell
+        if not ok.any():
+            continue
+        # one physical cell (its own V0): the same cell number on another die, wafer or lot is another cell
+        key = "/".join(str(a.get(k, "")) for k in ("lot", "wafer", "die", "die_x", "die_y")) + f"/{a.get('cell', a.get('device'))}/{a.get('state', '')}"
+        rows.append({"id": c["id"], "cell": a.get("cell", a.get("device")), "key": key, "T": float(T), "history": a.get("history", "fresh"),
+                     "state": a.get("state"), "t": t[ok], "v": v[ok]})
     if not rows:
         return None
     out = {"groups": {}}
@@ -139,13 +161,13 @@ def retention(curves: list[dict], o: dict) -> dict | None:
 
 def _fit_retention(rs, o, z):
     Ts = sorted({r["T"] for r in rs})
-    cells = sorted({str(r["cell"]) for r in rs})
+    cells = sorted({r["key"] for r in rs})
     ci = {c: i for i, c in enumerate(cells)}
     T_ref = float(np.median(Ts)) if Ts else 25.0
     t = np.concatenate([r["t"] for r in rs])
     v = np.concatenate([r["v"] for r in rs])
     T = np.concatenate([np.full(r["t"].size, r["T"]) for r in rs])
-    cidx = np.concatenate([np.full(r["t"].size, ci[str(r["cell"])]) for r in rs])
+    cidx = np.concatenate([np.full(r["t"].size, ci[r["key"]]) for r in rs])
     ix = 1 / (K_B * (T + 273.15)) - 1 / (K_B * (T_ref + 273.15))
     sign = 1.0 if np.mean(v[t == t.min()]) >= np.mean(v[t == t.max()]) else -1.0  # charge loss lowers Vt; gain raises it
     fit_ea = len(Ts) > 1
@@ -183,6 +205,8 @@ def _fit_retention(rs, o, z):
         a_, lk_ = th_[0], th_[1]
         e_ = th_[2] if fit_ea else ea
         x = 1 / (K_B * (T_c + 273.15)) - 1 / (K_B * (T_ref + 273.15))
+        if a_ <= 0 or dvc / a_ > 300:
+            return math.inf  # no shift, or the criterion is hundreds of decades away
         return math.log(10 ** (dvc / a_) - 1) - (lk_ - e_ * x)
 
     def ci_tc(T_c):
@@ -192,8 +216,11 @@ def _fit_retention(rs, o, z):
             e = np.zeros(th.size)
             e[i] = 1e-6
             g[i] = (ln_tc(T_c, th + e) - ln_tc(T_c, th - e)) / 2e-6
+        if not math.isfinite(val):
+            return math.inf, [math.inf, math.inf]
+        g = np.where(np.isfinite(g), g, 0.0)
         sd = math.sqrt(max(float(g @ cov @ g), 0))
-        return math.exp(val), [math.exp(val - z * sd), math.exp(val + z * sd)]
+        return min(math.exp(min(val, 700)), math.inf), [math.exp(min(val - z * sd, 700)), math.exp(min(val + z * sd, 700))]
 
     # per-temperature k for the Arrhenius plot (a and V0 fixed at the global fit)
     arr = []
@@ -205,7 +232,7 @@ def _fit_retention(rs, o, z):
         rr = optimize.least_squares(r1, [lk - (ea * (1 / (K_B * (Tt + 273.15)) - 1 / (K_B * (T_ref + 273.15))) if fit_ea else 0)])
         tc, _ = ci_tc(Tt)
         arr.append({"T": Tt, "inv_kT": 1 / (K_B * (Tt + 273.15)), "ln_k": float(rr.x[0]),
-                    "t_crit_h": float((10 ** (dvc / a) - 1) / math.exp(rr.x[0])), "t_crit_model_h": tc})
+                    "t_crit_h": float((10 ** (dvc / a) - 1) / math.exp(rr.x[0])) if 0 < a and dvc / a < 300 else math.inf, "t_crit_model_h": tc})
     tu, tu_ci = ci_tc(float(o["use_T"]))
     target_h = float(o["target_years"]) * 8766
     res = {"a_V_per_decade": a, "a_ci": [a - z * se[0], a + z * se[0]], "ln_k_ref": lk, "T_ref": T_ref, "temperatures": Ts,
@@ -214,7 +241,7 @@ def _fit_retention(rs, o, z):
            "target_h": target_h, "meets_target": bool(tu_ci[0] >= target_h), "arrhenius": arr, "n_cells": len(cells),
            "sigma_V": math.sqrt(s2), "direction": "charge loss" if sign > 0 else "charge gain",
            "curves": [{"id": r["id"], "cell": r["cell"], "T": r["T"], "t": r["t"].tolist(),
-                       "shift": (sign * (th[(3 if fit_ea else 2):][ci[str(r["cell"])]] - r["v"])).tolist()} for r in rs]}
+                       "shift": (sign * (th[(3 if fit_ea else 2):][ci[r["key"]]] - r["v"])).tolist()} for r in rs]}
     tt = np.logspace(math.log10(max(t[t > 0].min() / 3, 1e-3)), math.log10(max(target_h, t.max()) * 3), 50)
     res["fit_lines"] = [{"T": Tt, "t": tt.tolist(),
                          "shift": (a * np.log10(1 + math.exp(lk - (ea if fit_ea else ea) * (1 / (K_B * (Tt + 273.15)) - 1 / (K_B * (T_ref + 273.15)))) * tt)).tolist()}

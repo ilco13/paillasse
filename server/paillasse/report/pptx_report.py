@@ -55,6 +55,8 @@ def _bullets(slide, lines: list[tuple[str, RGBColor | None]], top=1.5, size=14):
 
 
 def _table(slide, columns: list[str], rows: list[list], top=1.4):
+    columns = list(columns) or [""]
+    rows = [(list(r) + [None] * len(columns))[:len(columns)] for r in rows]  # one cell per column
     prs_w = slide.part.package.presentation_part.presentation.slide_width
     width = prs_w - Inches(1.2)
     height = Inches(0.3) * (len(rows) + 1)
@@ -82,6 +84,15 @@ def _fmt(v) -> str:
     return str(v)
 
 
+def _picture(slide, img: bytes, left=0, top=0):
+    """A picture, or None when the bytes are not an image (the slide then says so)."""
+    try:
+        return slide.shapes.add_picture(io.BytesIO(img), left, top)
+    except Exception:
+        _bullets(slide, [("(the picture could not be read)", None)], top=3.2)
+        return None
+
+
 def _place(slide, prs, imgs: list[bytes], top=Inches(1.3), bottom=Inches(0.5)):
     """Pictures tiled on a slide (one fills it; several in a grid of equal cells), each scaled
     to its cell without distortion and centred."""
@@ -93,7 +104,9 @@ def _place(slide, prs, imgs: list[bytes], top=Inches(1.3), bottom=Inches(0.5)):
     cw, ch = (area_w - gap * (cols - 1)) / cols, (area_h - gap * (rows - 1)) / rows
     for i, img in enumerate(imgs):
         r, c = divmod(i, cols)
-        pic = slide.shapes.add_picture(io.BytesIO(img), 0, 0)
+        pic = _picture(slide, img)
+        if pic is None:
+            continue
         ratio = min(cw / pic.width, ch / pic.height)
         pic.width, pic.height = Emu(int(pic.width * ratio)), Emu(int(pic.height * ratio))
         pic.left = int(left + c * (cw + gap) + (cw - pic.width) / 2)
@@ -143,9 +156,9 @@ def build(spec: dict, images: dict[str, bytes], template: Path | None) -> bytes:
     for g in spec.get("graphs", []):
         s = _title_only(prs, g.get("title", "Graph"))
         img = images.get(g.get("image", ""))
-        if img:
+        pic = _picture(s, img, Inches(0.6), Inches(1.3)) if img else None
+        if pic is not None:
             prs_w, prs_h = prs.slide_width, prs.slide_height
-            pic = s.shapes.add_picture(io.BytesIO(img), Inches(0.6), Inches(1.3))
             max_w, max_h = prs_w - Inches(1.2), prs_h - Inches(1.8)
             ratio = min(max_w / pic.width, max_h / pic.height)
             pic.width, pic.height = Emu(int(pic.width * ratio)), Emu(int(pic.height * ratio))
@@ -159,7 +172,7 @@ def build(spec: dict, images: dict[str, bytes], template: Path | None) -> bytes:
             page = rows[start : start + 14]
             title = t.get("title", "Table") + (f" ({start // 14 + 1})" if len(rows) > 14 else "")
             s = _title_only(prs, title)
-            _table(s, t["columns"], page)
+            _table(s, t.get("columns") or [], page)
     # JEDEC compliance
     checks = spec.get("jedec", [])
     if checks:

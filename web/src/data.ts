@@ -116,9 +116,9 @@ export function attr(id: string, field: string, doc: Doc = store.doc): any {
     case "y": return m.y
   }
   const ex = data.extracted.get(id)
-  if (ex && field in ex) return ex[field]
+  if (ex && Object.hasOwn(ex, field)) return ex[field]
   const a = effAttrs(id, doc)
-  const v = a[field]
+  const v = Object.hasOwn(a, field) ? a[field] : undefined
   if (v !== undefined) return v
   // case-insensitive fallback
   const k = Object.keys(a).find(k => k.toLowerCase() === field.toLowerCase())
@@ -193,7 +193,7 @@ function devices() {
 export function ctxFor(id: string, arrays: Record<string, Float64Array>, doc: Doc = store.doc): EvalCtx {
   const m = data.metas.get(id)!
   return {
-    array: n => arrays[n],
+    array: n => Object.hasOwn(arrays, n) ? arrays[n] : undefined,
     attr: n => attr(id, n, doc),
     unit: n => m.units[n] ?? data.extractedUnits[n] ?? "",
     xname: m.x,

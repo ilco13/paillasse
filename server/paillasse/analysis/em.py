@@ -28,6 +28,10 @@ def detect(t: np.ndarray, r: np.ndarray, crit_pct: float, open_ratio: float, r0:
     R0 is the pre-stress resistance when given (attribute R0), else the median of the first readouts.
     A line already failed at its first readout is a failure there, never a survivor."""
     t, r = np.asarray(t, float), np.asarray(r, float)
+    ok = np.isfinite(t) & np.isfinite(r)  # a missing readout is skipped: it is neither a failure nor R0
+    t, r = t[ok], r[ok]
+    if r.size == 0:
+        return {"t": 0.0, "failed": False, "R0": float(r0) if r0 else math.nan, "mode": "no readout", "dR_end_pct": math.nan}
     n0 = max(1, min(3, r.size))
     if r0 is None or not r0 > 0:
         r0 = float(np.median(r[:n0]))

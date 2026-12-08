@@ -192,9 +192,25 @@ A full review fixed:
   parameters that are not numbers; a malformed sync patch half-applied; upload limit not enforced
   by the server; CSV cells starting a formula; HTML in the start error; noise-baseline warnings.
 
-Not yet reviewed in depth (no known bug): `company.py` (needs the portal to test), `cleaning.py`,
-`pptx_report.py`, `degradation.py`, `nvm.py`, `em.py` numerics beyond their truth tests,
-`lang/expr.ts` edge cases, `ui/database.ts`, `ui/workflows.ts`.
+A second pass on the lightly checked parts fixed wrong numbers and crashes:
+
+- cleaning: a missing point (NaN) flagged the sweep as non-monotonic; identical curves made any tiny
+  difference a 5σ outlier (the spread now has a floor of 0.01 decade);
+- degradation: negative shifts (PMOS NBTI as testers give them) crashed the fit; one NaN point failed
+  the whole analysis; a relative drift with R0 = 0 divided by zero;
+- NVM endurance: values were read by position, so cells measured at other checkpoints had values at
+  the wrong cycle count (and could crash); retention gave one V0 to the same cell number on other
+  lots, wafers or dies;
+- EM: a missing readout turned a failed line into a survivor, or gave a NaN failure time;
+- report: a row longer than its columns, a table without columns, or a bad picture made a 500;
+- expressions: `constructor`, `__proto__`… resolved to JavaScript's Object members;
+- portal identity: the header user name is now checked (it becomes a folder name).
+
+Rule kept everywhere: a missing value (NaN) drops that point, never the device or the analysis.
+
+Deployment requirement (portal): `PortalHeaderIdentity` trusts its header, so the app must be
+reachable only through the portal. Expressions nested thousands deep stop with an error message
+(stack depth), which is accepted.
 
 Known limits, by design: a user's workflows folder is readable by other users (a run can be
 replayed by anyone who sees the workspace); several users on one PC is for trying sharing, not load.

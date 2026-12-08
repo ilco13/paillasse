@@ -20,3 +20,22 @@ def test_cleaning_flags_planted_defects(session_infra, truth):
     for cid, kind in planted.items():
         if kind in ("open", "short") and cid in flags:
             assert kind in {f["rule"] for f in flags[cid]}
+
+
+def test_cleaning_ignores_missing_points_and_identical_groups():
+    import numpy as np
+
+    from paillasse.analysis import cleaning
+
+    def cv(i, x, y):
+        return {"id": i, "attrs": {"meas": "Id(Vg)", "type": "n"}, "x": "Vg", "y": "Id", "arrays": {"Vg": x, "Id": y}}
+
+    x, y = np.linspace(0, 1, 20), np.logspace(-9, -4, 20)
+    # a missing point (NaN) is not a non-monotonic sweep; an all-NaN curve gives no warning
+    assert cleaning.flags_for(cv("a", np.r_[x[:5], np.nan, x[6:]], y)) == []
+    assert cleaning.flags_for(cv("b", x, np.full(20, np.nan))) == []
+    # identical curves: a difference of 1e-7 is not a 5-sigma outlier; a decade is
+    cs = [cv(f"g{i}", x, y.copy()) for i in range(9)]
+    cs[0]["arrays"]["Id"] = y * 1.0000001
+    cs[1]["arrays"]["Id"] = y * 10
+    assert set(cleaning.clean(cs)) == {"g1"}

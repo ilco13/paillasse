@@ -332,11 +332,12 @@ export function evaluate(n: Node, ctx: EvalCtx): Val {
     case "num": return n.v
     case "str": return n.v
     case "name": {
+      // own names only: "constructor" or "__proto__" are not Object's members here
       const a = ctx.array(n.v)
-      if (a) return a
+      if (a instanceof Float64Array) return a
       const v = ctx.attr(n.v)
-      if (v !== undefined) return v
-      const s = ctx.saved?.[n.v]
+      if (v === null || (v !== undefined && typeof v !== "object" && typeof v !== "function")) return v
+      const s = ctx.saved && Object.hasOwn(ctx.saved, n.v) ? ctx.saved[n.v] : undefined
       if (s && (ctx.depth ?? 0) < 8) return evaluate(parseExpr(s), {...ctx, depth: (ctx.depth ?? 0) + 1})
       throw new Missing(`'${n.v}' missing on this curve`)
     }

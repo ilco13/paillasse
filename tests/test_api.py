@@ -183,3 +183,20 @@ def test_workspace_names_owners_and_private(client, cfg):
     ob = client.post("/api/workspaces/open", json={"owner": "alice", "name": "secret", "session": o["session"]}, headers=hb).json()
     assert ob["session"] != o["session"] and ob["readonly"]
     assert client.post(f"/api/ws/{o['session']}/meta", json={"title": "still mine"}, headers=H).json()["title"] == "still mine"
+
+
+def test_report_survives_odd_tables_and_pictures():
+    """A row longer than its columns, a table without columns, or bytes that are not a picture
+    give a report with a note, not a server error."""
+    import io
+
+    from pptx import Presentation
+
+    from paillasse.report import pptx_report
+
+    spec = {"title": "t", "graphs": [{"title": "g", "image": "bad"}],
+            "tables": [{"title": "long", "columns": ["a"], "rows": [[1, 2, 3], []]}, {"title": "empty", "columns": [], "rows": []}]}
+    prs = Presentation(io.BytesIO(pptx_report.build(spec, {"bad": b"not a png"}, None)))
+    texts = [sh.text_frame.text for sl in prs.slides for sh in sl.shapes if sh.has_text_frame]
+    assert "(the picture could not be read)" in texts
+    assert pptx_report.build_graphs({"slides": [{"title": "g", "images": ["bad"]}]}, {"bad": b"x"}, None)

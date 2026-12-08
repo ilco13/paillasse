@@ -76,11 +76,20 @@ def drift_of(c: dict, prof: dict, opts: dict) -> dict | None:
     t = np.asarray(arr[xname], float)
     y = np.asarray(arr[p], float)
     phase = np.asarray(arr["phase"], float) if "phase" in arr else np.zeros(t.size)
+    ok = np.isfinite(t) & np.isfinite(y)  # a missing point is dropped, not the device
+    t, y, phase = t[ok], y[ok], phase[ok]
     st = phase == 0
+    if not st.any():
+        return None
     if prof.get("is_shift"):
-        d = y.copy()
+        # a shift is analysed as a magnitude: PMOS NBTI shifts are negative (Vt moves away from 0);
+        # the sign is the one the stress phase ends with, so recovery keeps its direction
+        sgn = -1.0 if float(np.median(y[st][-3:])) < 0 else 1.0
+        d = y * sgn
     elif opts.get("relative", prof.get("relative", True)):
         y0 = y[st][0]
+        if y0 == 0:
+            return None  # no reference value: a relative drift has no meaning
         d = np.abs(y - y0) / abs(y0) * 100.0
     else:
         d = np.abs(y - y[st][0])

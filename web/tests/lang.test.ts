@@ -92,3 +92,11 @@ test("sg: Savitzky–Golay on any spacing keeps a quadratic and reduces noise", 
   const y = parseExpr("sg(Id, 3)")
   assert.equal((evaluate(y, ctx) as Float64Array).length, 4)
 })
+
+test("names are the curve's own: Object's members are not attributes or saved expressions", () => {
+  const c: EvalCtx = {...ctx, attr: n => (Object.hasOwn({W: 2}, n) ? ({W: 2} as Record<string, number>)[n] : undefined), saved: {gm: "d(Id)/d(Vg)"}}
+  for (const n of ["constructor", "__proto__", "toString", "hasOwnProperty"]) {
+    assert.throws(() => evaluate(parseExpr(n), c), /missing/, n)
+  }
+  assert.equal(evaluate(parseExpr("W*2"), c), 4)
+})
