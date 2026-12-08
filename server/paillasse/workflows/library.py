@@ -8,6 +8,7 @@ next version; forking copies a version into the user's folder with `forked_from`
 from __future__ import annotations
 
 import json
+import re
 import tempfile
 import time
 from pathlib import Path
@@ -15,6 +16,9 @@ from pathlib import Path
 from .validate import validate
 
 REFERENCE = Path(__file__).parent / "reference"
+
+
+_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")  # the schema's name pattern
 
 
 class WorkflowError(ValueError):
@@ -29,6 +33,8 @@ class FileWorkflowLibrary:
     # ------------------------------------------------------------ folders
     def _dir(self, folder: str, owner: str) -> Path:
         if folder == "user":
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._@-]{0,119}", owner or "") or ".." in owner:
+                raise WorkflowError(f"unknown user '{owner}'")
             return self.files.user_dir(owner) / "workflows"
         if folder == "shared":
             return self.files.shared_dir() / "workflows"
@@ -78,6 +84,8 @@ class FileWorkflowLibrary:
             if not wf:
                 raise WorkflowError(f"no reference workflow '{name}'")
             return wf
+        if not _NAME.fullmatch(name or ""):
+            raise WorkflowError(f"no workflow '{name}' in the {folder} folder")
         d = self._dir(folder, owner or user) / name
         vs = self._versions(d)
         if not vs:
@@ -93,6 +101,8 @@ class FileWorkflowLibrary:
             raise WorkflowError("reference workflows are read-only: fork one to change it")
         if folder == "shared" and not self.identity.is_admin(user):
             raise WorkflowError("only administrators write to the shared folder: fork the workflow into your folder, or ask an administrator to publish it")
+        if not _NAME.fullmatch(str(wf.get("name", ""))):
+            raise WorkflowError("name: lower-case letters, digits, '-' and '_' (at most 64)")
         d = self._dir(folder, user) / str(wf.get("name", ""))
         vs = self._versions(d)
         wf = {**wf, "version": (vs[-1] + 1) if vs else 1, "author": wf.get("author") or user,

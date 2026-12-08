@@ -329,6 +329,26 @@ class Handle:
         return out
 
 
+_BAD_NAME = set('/\\:*?"<>|')
+
+
+def check_name(name: str, what: str) -> None:
+    if (not isinstance(name, str) or not name or len(name) > 120 or name.startswith(".") or name != name.strip()
+            or any(ch in _BAD_NAME or ord(ch) < 32 for ch in name)):
+        raise ValueError(f"invalid {what} name: {name!r}" if isinstance(name, str) else f"invalid {what} name")
+
+
+def _meta_of(p: Path) -> dict:
+    try:
+        c = sqlite3.connect(f"file:{p}?mode=ro", uri=True)
+        try:
+            return dict(c.execute("SELECT key, value FROM meta").fetchall())
+        finally:
+            c.close()
+    except sqlite3.Error:
+        return {"error": "unreadable"}
+
+
 class WorkspaceManager:
     def __init__(self, infra):
         self.infra = infra
@@ -336,19 +356,23 @@ class WorkspaceManager:
         self._lock = threading.Lock()
 
     def ref_path(self, owner: str, name: str) -> Path:
+        """The file of a workspace. Names and owners come from the browser: they are checked so a
+        name never leaves the owner's workspaces folder ('../x', 'a/b', '.hidden')."""
+        check_name(owner, "user")
+        check_name(name, "workspace")
         return self.infra.files.user_dir(owner) / "workspaces" / f"{name}.paillasse"
+
+    def _known_owner(self, owner: str, user: str) -> None:
+        # another user's folder is never created by a request that names them
+        if owner != user and owner not in self.infra.files.list_users():
+            raise FileNotFoundError(f"workspace {owner} not found")
 
     def list(self, user: str) -> list[dict]:
         out = []
         for owner in self.infra.files.list_users():
             d = self.infra.files.user_dir(owner) / "workspaces"
             for p in sorted(d.glob("*.paillasse")):
-                try:
-                    c = sqlite3.connect(f"file:{p}?mode=ro", uri=True)
-                    meta = dict(c.execute("SELECT key, value FROM meta").fetchall())
-                    c.close()
-                except sqlite3.Error:
-                    meta = {"error": "unreadable"}
+                meta = _meta_of(p)
                 private = meta.get("private") == "1"
                 if owner != user and private:
                     continue
@@ -359,8 +383,6 @@ class WorkspaceManager:
         return out
 
     def create(self, owner: str, name: str) -> None:
-        if not name or any(ch in name for ch in '/\\:*?"<>|'):
-            raise ValueError("invalid workspace name")
         ref = self.ref_path(owner, name)
         if ref.exists():
             raise FileExistsError(f"workspace '{name}' exists")
@@ -370,9 +392,15 @@ class WorkspaceManager:
 
     def open_ws(self, owner: str, name: str, user: str, readonly: bool, session: str | None = None,
                 takeover: bool = False) -> Handle:
+        self._known_owner(owner, user)
         ref = self.ref_path(owner, name)
-        if not ref.exists():
-            raise FileNotFoundError(f"workspace {owner}/{name} not found")
+        if not ref.exists() or (owner != user and _meta_of(ref).get("private") == "1"):
+            raise FileNotFoundError(f"workspace {owner}/{name} not found")  # private: as if it did not exist
+        old = self.open.get(session or "")
+        if old is not None and (old.user != user or old.key != f"{owner}/{name}"):
+            session = None  # a session id is the client's to reuse (reopen after a restart), not another's
+        if old is not None and session:
+            self.close(session)  # the same workspace reopened under its own session id: no leaked handle
         session = session or uuid.uuid4().hex
         key = f"{owner}/{name}"
         if owner != user:

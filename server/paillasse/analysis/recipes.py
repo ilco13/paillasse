@@ -38,7 +38,7 @@ import numpy as np
 from .interp import Value, missing, value_at as _interp_value_at, x_at as _interp_x_at
 
 REFERENCE = Path(__file__).parent / "recipes_reference"
-NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,39}$")
+NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,39}\Z")
 MAX_EXPR = 400  # characters per expression
 MAX_NODES = 200  # syntax nodes per expression
 MAX_STEPS = 40

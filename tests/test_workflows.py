@@ -92,6 +92,13 @@ def test_library_versions_forks_and_shared(infra):
     ("'{0.__class__}'.format(1)", "not allowed"),
     ("def f():\n    global x", "global and nonlocal"),
     ("x = (", "syntax error"),
+    # modules re-export modules: re.enum.bltns is `builtins`, json.codecs opens files
+    ("import re\nre.enum.bltns.eval('6*7')", ".enum is not allowed"),
+    ("import json\njson.codecs.open('/etc/hostname')", ".codecs is not allowed"),
+    ("import numpy\nnumpy.char.overrides.inspect", "not allowed"),
+    # names the syntax check does not know: the module view refuses any module but the numpy ones
+    ("import json\nprint(json.decoder)", "the module json.decoder) is not available"),
+    ("import re\nprint(re.copyreg)", "is not available in scripts"),
 ])
 def test_sandbox_refuses(code, why):
     r = sandbox.run(code, {}, lambda m, a: None)
@@ -133,6 +140,11 @@ paillasse.result(statistics.median([1, 2, 3]) * params['k'])
     assert "time limit" in r["error"]
     r = sandbox.run("a = np.ones(10**10)", {}, handler)
     assert "MemoryError" in r["error"]
+    # the numpy submodules scripts use stay reachable
+    r = sandbox.run("import numpy as n\nprint(round(float(n.linalg.norm(n.ones(4))), 3), n.random.default_rng(1).random() < 1,"
+                    " n.polynomial.polynomial.polyfit([0, 1, 2], [1, 3, 5], 1).round(3).tolist(), n.fft.fft([1, 0]).real.tolist())",
+                    {}, handler)
+    assert r["ok"] and r["stdout"] == "2.0 True [1.0, 2.0] [1.0, 1.0]\n", r
 
 
 @pytest.fixture()

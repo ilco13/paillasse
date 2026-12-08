@@ -58,6 +58,8 @@ def create_app(cfg: Config, proxy_secret: str | None, web_dist: Path | None = No
                 return JSONResponse({"error": "no identity: the app is reachable only through the portal (local proxy)"}, 403)
             request.state.user = user
             cl = request.headers.get("content-length")
+            if cl and not cl.isdigit():
+                return JSONResponse({"error": "invalid Content-Length"}, 400)
             if cl and int(cl) > limit:
                 return JSONResponse({"error": f"upload larger than the {limit // 2**20} MB limit"}, 413)
         try:
@@ -218,6 +220,8 @@ def create_app(cfg: Config, proxy_secret: str | None, web_dist: Path | None = No
             raise HTTPException(423, str(e))
         except FileNotFoundError as e:
             raise HTTPException(404, str(e))
+        except ValueError as e:
+            raise HTTPException(400, str(e))
         return {"session": h.session, "owner": h.owner, "name": h.name, "readonly": h.readonly, "meta": h.meta(),
                 "state": h.state(), "last_seq": h.last_seq, "curves": h.curve_metas(),
                 "changed_sources": h.changed_sources(infra.data.resolve)}
@@ -241,7 +245,11 @@ def create_app(cfg: Config, proxy_secret: str | None, web_dist: Path | None = No
     @app.get("/api/workspaces/download")
     def download(request: Request, owner: str, name: str):
         u = user_of(request)
-        p = wm.ref_path(owner, name)
+        try:
+            wm._known_owner(owner, u)
+            p = wm.ref_path(owner, name)
+        except (ValueError, FileNotFoundError):
+            raise HTTPException(404, "not found")
         if not p.exists():
             raise HTTPException(404, "not found")
         lst = {(w["owner"], w["name"]) for w in wm.list(u)}
@@ -254,7 +262,10 @@ def create_app(cfg: Config, proxy_secret: str | None, web_dist: Path | None = No
         from .workspace.store import is_valid
 
         u = user_of(request)
-        dst = wm.ref_path(u, name)
+        try:
+            dst = wm.ref_path(u, name)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
         if dst.exists():
             raise HTTPException(400, f"workspace '{name}' exists")
         tmp = dst.with_name(dst.name + ".upload")

@@ -157,3 +157,29 @@ def test_user_recipes_api(client):
     assert out.get("result") == len(t["rows"]), out
     client.post("/api/recipes/delete", json={"name": "Vt_elr"}, headers=H)
     assert client.post(f"/api/ws/{s}/extract", json={"recipe": "Vt_elr", "ids": ids_vg}, headers=H).status_code == 400
+
+
+def test_workspace_names_owners_and_private(client, cfg):
+    """Names and owners come from the browser: none leaves the workspaces folder, a private
+    workspace cannot be opened by another user, and a session id is not someone else's."""
+    hb = {**H, "X-Remote-User": "bob"}
+    for name in ("../evil", "a/b", ".hidden", "x\\y", " pad", ""):
+        assert client.post("/api/workspaces", json={"name": name}, headers=H).status_code == 400, name
+        r = client.post("/api/workspaces/upload", data={"name": name}, files={"file": ("w.paillasse", b"junk")}, headers=H)
+        assert r.status_code in (400, 422), name
+        assert client.post("/api/workspaces/open", json={"name": name}, headers=H).status_code in (400, 404)
+    for owner in ("../alice", "zed", "/etc"):
+        assert client.get("/api/workspaces/download", params={"owner": owner, "name": "x"}, headers=H).status_code == 404
+        assert client.post("/api/workspaces/open", json={"owner": owner, "name": "x"}, headers=H).status_code in (400, 404)
+    assert not (cfg.users_dir / "zed").exists() and not any(p.name == "evil.paillasse" for p in cfg.users_dir.rglob("*"))
+    # a private workspace is as if it did not exist for another user
+    assert client.post("/api/workspaces", json={"name": "secret"}, headers=H).json()["ok"]
+    o = client.post("/api/workspaces/open", json={"name": "secret"}, headers=H).json()
+    client.post(f"/api/ws/{o['session']}/meta", json={"private": "1"}, headers=H)
+    assert client.post("/api/workspaces/open", json={"owner": "alice", "name": "secret", "readonly": True}, headers=hb).status_code == 404
+    assert client.get("/api/workspaces/download", params={"owner": "alice", "name": "secret"}, headers=hb).status_code in (403, 404)
+    # bob cannot take alice's session id: he gets a session of his own
+    client.post(f"/api/ws/{o['session']}/meta", json={"private": "0"}, headers=H)
+    ob = client.post("/api/workspaces/open", json={"owner": "alice", "name": "secret", "session": o["session"]}, headers=hb).json()
+    assert ob["session"] != o["session"] and ob["readonly"]
+    assert client.post(f"/api/ws/{o['session']}/meta", json={"title": "still mine"}, headers=H).json()["title"] == "still mine"
