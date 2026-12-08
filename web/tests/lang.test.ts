@@ -62,6 +62,12 @@ test("filters", () => {
   ] as [string, boolean][]) assert.equal(matches(parseFilter(src), get), exp, src)
 })
 
+test("a curve with several tags matches each of them", () => {
+  const get = (k: string) => k === "tag" ? "odd,HTS_Vt_cc,HTS_Ioff" : undefined
+  for (const [src, exp] of [["tag=HTS_Vt_cc", true], ["tag=HTS_Ioff", true], ["tag=HTS_R", false], ["tag!=HTS_R", true],
+    ["tag!=odd", false], ["tag in (x, HTS_Ioff)", true]] as [string, boolean][]) assert.equal(matches(parseFilter(src), get), exp, src)
+})
+
 test("group by", () => {
   const g = parseGroupBy("(device, Vd), lot show median, min-max")
   assert.deepEqual(g, {unit: ["device", "Vd"], groups: ["lot"], show: ["median", "min-max"]})

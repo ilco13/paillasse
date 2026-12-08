@@ -9,8 +9,9 @@ import {loadQuery, openDataSelector} from "./dataselector.ts"
 import {confirmDialog, dialog, download, h, toast} from "./dom.ts"
 import {fmt, visibleIds} from "../data.ts"
 import {commandLog} from "./sidebar.ts"
+import {configDialog, configSummary} from "./wfconfig.ts"
 import {
-  defaults, hashOf, plan, queryLabel, recorder, run, runScript, slugName, startRecording, stopRecording, workflowFromSteps,
+  configure, effectiveBindings, hashOf, paramFiles, plan, queryLabel, recorder, run, runScript, slugName, startRecording, stopRecording, workflowFromSteps,
   type Binding, type PlanRow, type RunReport, type WfRef, type Workflow,
 } from "../workflows/engine.ts"
 
@@ -94,12 +95,23 @@ function blankWorkflow(): Workflow {
 
 // ------------------------------------------------------------------ run: bind, adapt, validate, run, review
 
-export async function runDialog(wf: Workflow, ref: WfRef, preset?: {params: Record<string, any>; bindings: Record<string, Binding>; exact?: boolean}) {
+/** Run a workflow: its configuration window first (when it has parameters), then the run window.
+ * Rerun exactly skips the configuration: it uses the parameters of the earlier run. */
+export async function runDialog(wf: Workflow, ref: WfRef, preset?: {params: Record<string, any>; bindings: Record<string, Binding>; exact?: boolean; configured?: boolean}) {
   if (!app.ws || app.ws.readonly) return toast("Open a workspace you can edit first", "warning")
-  const params: Record<string, any> = {...defaults(wf), ...(preset?.params ?? {})}
+  if (wf.params.length && !preset?.exact && !preset?.configured) {
+    const p = await configDialog(wf, ref, preset?.params)
+    if (!p) return
+    preset = {bindings: preset?.bindings ?? {}, params: p, configured: true}
+  }
+  return runStages(wf, ref, preset)
+}
+
+async function runStages(wf: Workflow, ref: WfRef, preset?: {params: Record<string, any>; bindings: Record<string, Binding>; exact?: boolean}) {
+  const params: Record<string, any> = configure(wf, preset?.params ?? {})
   const bindings: Record<string, Binding> = {}
   const loaded = visibleIds().length > 0
-  for (const i of wf.inputs) bindings[i.name] = preset?.bindings?.[i.name] ?? (loaded ? {kind: "loaded"} : i.example ? {kind: "query", query: i.example} : {kind: "loaded"})
+  for (const i of wf.inputs) bindings[i.name] = i.from_param ? {kind: "loaded"} : preset?.bindings?.[i.name] ?? (loaded ? {kind: "loaded"} : i.example ? {kind: "query", query: i.example} : {kind: "loaded"})
   await dialog(`${preset?.exact ? "Rerun exactly" : "Run"} — ${wf.title} (v${wf.version})`, close => {
     const stage = h("div", {class: "wf-stages"})
     const steps = ["Bind", "Adapt", "Validate", "Run", "Review"]
@@ -107,7 +119,14 @@ export async function runDialog(wf: Workflow, ref: WfRef, preset?: {params: Reco
     setStage(0)
     // Bind
     const bind = h("div", {class: "wf-bind"}, h("div", {class: "section"}, "Inputs"))
+    const eff = effectiveBindings(wf, params, bindings)
     for (const inp of wf.inputs) {
+      if (inp.from_param) {
+        const files = paramFiles(wf, params, inp.from_param)
+        bind.append(h("div", {class: "wf-input", "data-input": inp.name}, h("b", {}, inp.label ?? inp.name),
+          h("div", {class: files.length ? "" : "warn-text"}, files.length ? `${eff.notes[inp.name]}: ${files.map(f => f.slice(f.lastIndexOf("/") + 1)).join(", ")}` : "No file chosen: choose them in the configuration.")))
+        continue
+      }
       const name = `bind-${inp.name}`
       const radio = (kind: string, label: string, b: () => Binding, on: boolean, disabled = false) => h("label", {class: "check"},
         h("input", {type: "radio", name, checked: on, disabled, "data-bind": kind, onchange: () => { bindings[inp.name] = b(); invalidate() }}), ` ${label}`)
@@ -117,18 +136,12 @@ export async function runDialog(wf: Workflow, ref: WfRef, preset?: {params: Reco
         h("div", {}, radio("loaded", `the data loaded in this workspace (${visibleIds().length} curves)`, () => ({kind: "loaded"}), cur.kind === "loaded", !loaded)),
         inp.example ? h("div", {}, radio("example", `the recorded data: ${queryLabel(inp.example)}`, () => ({kind: "query", query: inp.example}), cur.kind === "query" && JSON.stringify((cur as any).query) === JSON.stringify(inp.example))) : "",
         preset?.bindings?.[inp.name]?.kind === "query" && JSON.stringify((preset.bindings[inp.name] as any).query) !== JSON.stringify(inp.example) ? h("div", {}, radio("run", `the data of the earlier run: ${queryLabel((preset.bindings[inp.name] as any).query)}`, () => preset!.bindings[inp.name], true)) : "",
-        h("div", {}, h("button", {onclick: async () => { await openDataSelector(); bindings[inp.name] = {kind: "loaded"}; close(null); runDialog(wf, ref, {params, bindings}) }}, "Load other data…"))))
+        h("div", {}, h("button", {onclick: async () => { await openDataSelector(); bindings[inp.name] = {kind: "loaded"}; close(null); runDialog(wf, ref, {params, bindings, configured: true}) }}, "Load other data…"))))
     }
-    // Parameters
-    const pbox = h("div", {class: "form"})
-    if (wf.params.length) bind.append(h("div", {class: "section"}, "Parameters"), pbox)
-    for (const p of wf.params) {
-      const set = (v: any) => { params[p.name] = v; invalidate() }
-      const input = p.type === "choice" ? h("select", {"data-param": p.name, onchange: (e: Event) => set((e.target as HTMLSelectElement).value)}, ...(p.choices ?? []).map(c => h("option", {value: c, selected: c === params[p.name]}, String(c))))
-        : p.type === "boolean" ? h("input", {type: "checkbox", "data-param": p.name, checked: !!params[p.name], onchange: (e: Event) => set((e.target as HTMLInputElement).checked)})
-        : h("input", {"data-param": p.name, value: String(params[p.name] ?? ""), onchange: (e: Event) => { const v = (e.target as HTMLInputElement).value; set(p.type === "number" ? (v.trim() === "" ? null : Number(v)) : v) }})
-      pbox.append(h("label", {}, `${p.label ?? p.name}${p.unit ? ` (${p.unit})` : ""}`, input))
-    }
+    // Configuration (set in the configuration window)
+    if (wf.params.length) bind.append(h("div", {class: "section"}, "Configuration"),
+      h("table", {class: "grid wf-config-summary", "data-status": "wf-config-summary"}, ...configSummary(wf, params).map(r => h("tr", {"data-param": r.name}, h("td", {}, r.label), h("td", {}, r.value)))),
+      h("button", {"data-action": "wf-configure", onclick: () => { close(null); runDialog(wf, ref, {params, bindings}) }}, "Change the configuration…"))
     const planBox = h("div", {class: "wf-plan"})
     const review = h("div", {class: "wf-review"})
     let validated = false

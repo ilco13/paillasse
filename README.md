@@ -70,9 +70,10 @@ measurement-delay correction); NVM endurance and retention. Each window ends wit
 
 Edit › Edit database completes and corrects the attributes per maskset, lot, wafer, die, device and
 test plan (rules, CSV, paste); manual values override the source everywhere. The Workflow menu
-records, edits and runs workflows (bind, adapt, dry run, run, review, provenance, rerun exactly) from
-a library with user, shared and reference folders, and opens the script console (Python in a server
-sandbox). Help › Manual (F1) is the full user manual, with a page per window and command.
+records, edits and runs workflows (configuration window, bind, adapt, dry run, run, review,
+provenance, rerun exactly) from a library with user, shared and reference folders (among them
+HTS / Stress Voiding: the same devices before and after a bake, compared device by device), and
+opens the script console (Python in a server sandbox). Help › Manual (F1) is the full user manual, with a page per window and command.
 
 Windows are dockview panels: docked and tiled, or floating (Window › Floating windows, MDI mode);
 the side bar and the inspector dock left or right (View menu, or ⇄ on their tab bar).

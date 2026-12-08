@@ -18,7 +18,7 @@ export async function loadRecipes() { RECIPES = await api("recipes") }
 interface Row { id: string; value: number | null; reason: string | null; kind: string; method: any; construction: any[]; excluded?: boolean }
 
 /** Curves a recipe runs on: matching measurement, and the sub-curve it names (lin = lowest
- * secondary value per device, sat = highest). */
+ * secondary value per device and file, sat = highest). */
 export function recipeCurves(w: ExtractionWin): string[] {
   const r = RECIPES[w.recipe]
   if (!r) return []
@@ -29,7 +29,7 @@ export function recipeCurves(w: ExtractionWin): string[] {
   const byDev = new Map<string, {id: string; v: number}[]>()
   for (const id of ids) {
     const a = data.metas.get(id)!.attrs
-    const k = [a.lot, a.wafer, a.die, a.device, a.release].join("|")
+    const k = [a.lot, a.wafer, a.die, a.device, a.release, a.source_file].join("|")
     const v = Number(a[a.secondary ?? ""] ?? 0)
     byDev.set(k, [...(byDev.get(k) ?? []), {id, v}])
   }
@@ -171,7 +171,7 @@ export class ExtractionView implements WinView {
     const row = this.rows.find(r => r.id === id)
     const glyphs: Glyph[] = []
     const op = RECIPES[w.recipe]?.op
-    const ylog = op !== "vt_max_gm"
+    const ylog = !["vt_max_gm", "cmax", "resistance"].includes(op)
     if (id && data.arrays.has(id)) {
       const m = data.metas.get(id)!
       const ca = curveArrays(id, store.doc, true)!
@@ -195,7 +195,7 @@ export class ExtractionView implements WinView {
       glyphs.push({id: "cp", type: "scatter", data: {x: cx, y: cy, label: cl}, props: {size: 10, marker: "diamond", fill_color: "#D55E00", line_color: "#D55E00"}, hover: [["", "@label"]]})
     }
     const m = id ? data.metas.get(id) : undefined
-    const scene: Scene = {key: "", glyphs, x: {label: m ? `${m.x} (${m.units[m.x] ?? ""})` : "x"}, y: {label: m ? `|${m.y}| (${m.units[m.y] ?? ""})` : "y", log: ylog},
+    const scene: Scene = {key: "", glyphs, x: {label: m ? `${m.x} (${m.units[m.x] ?? ""})` : "x"}, y: {label: m ? `${op === "resistance" ? m.y : `|${m.y}|`} (${m.units[m.y] ?? ""})` : "y", log: ylog},
       title: id ? curveLabel(id) : ""}
     scene.key = sceneKey(scene, app.dark, "excurve" + w.recipe)
     await this.curvePlot.render(scene, {dark: app.dark})

@@ -23,7 +23,7 @@ def ref(name):
 
 def test_reference_workflows_are_valid():
     names = sorted(p.stem for p in REFERENCE.glob("*.json"))
-    assert names == ["hci-qualification", "mos-vt-ss-ion"]
+    assert names == ["hci-qualification", "hts-stress-voiding", "mos-vt-ss-ion"]
     for n in names:
         assert validate(ref(n)) == []
 

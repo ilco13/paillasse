@@ -184,6 +184,7 @@ class Truth:
     devices: dict = field(default_factory=dict)  # key "<lot>/W<w>/<die>/<device>/<release>" -> values
     bad: dict = field(default_factory=dict)  # same key -> defect kind
     mechanisms: dict = field(default_factory=dict)
+    hts: dict = field(default_factory=dict)  # HTS / stress voiding: true changes per device
 
 
 # ---------------------------------------------------------------- generator
@@ -577,10 +578,122 @@ class Generator:
                     self.bti(tech, maskset, info["lots"])
                     self.nvm(tech, maskset, info["lots"])
         self.foreign()
+        self.hts("T28LP", "M28A", "K2804")
         truth = {"seed": self.seed, "devices": self.truth.devices, "bad": self.truth.bad,
-                 "mechanisms": self.truth.mechanisms}
+                 "mechanisms": self.truth.mechanisms, "hts": self.truth.hts}
         (self.out / "truth.json").write_text(json.dumps(truth, indent=1))
         return self.truth
+
+
+# HTS / stress voiding (bake at 250 °C): the same devices measured before (t0) and after 168 h.
+# The devices that fail, per parameter (die index in die_grid order, wafer): far beyond the
+# usual criteria (10 % or 2 decades), the others far within.
+HTS_FAIL = {"Vt_cc": [(1, 4), (2, 17)], "Ioff": [(1, 9), (2, 3)], "Cmax": [(2, 11)],
+            "R": [(1, 2), (1, 20), (2, 6), (2, 14)]}
+HTS_OPEN_VIA = (2, 14)  # a via chain open after the bake
+HTS_RETEST = (1, 7)  # its Id(Vg) measured open at t168h (probe contact), measured again in a retest file
+
+
+def _hts_generate(self, tech, maskset, lot):
+    """K2804_HTS_t0.h5, then K2804_HTS_t168h_W01.h5 and _W02.h5 (one file per wafer) and
+    K2804_HTS_t168h_retest.h5 (one device measured again). Same devices on both sides."""
+    rng = np.random.default_rng(self.seed + 168)  # its own stream: the other files do not change
+    dies = die_grid(maskset)
+    folder = self.out / tech / maskset
+    vg = np.round(np.arange(-0.2, 1.2 + 1e-9, 0.025), 6)
+    vds = (0.1, 1.1)
+    v_cv = np.round(np.arange(-2, 2 + 1e-9, 0.1), 6)
+    i_r = np.linspace(-1e-4, 1e-4, 11)
+    base = dict(technology=tech, maskset=maskset, lot=lot, test_plan="HTS", stress="bake 250C")
+    t0 = h5py.File(folder / f"{lot}_HTS_t0.h5", "w", libver="latest")
+    _attrs(t0, **base, release="t0", readout_h=0)
+    after = {}
+    for w in (1, 2):
+        after[w] = h5py.File(folder / f"{lot}_HTS_t168h_W{w:02d}.h5", "w", libver="latest")
+        _attrs(after[w], **base, release="t168h", readout_h=168, part=f"wafer {w}")
+    retest = h5py.File(folder / f"{lot}_HTS_t168h_retest.h5", "w", libver="latest")
+    _attrs(retest, **base, release="t168h", readout_h=168, part="retest")
+    fails = {(w, d): [k for k, l in HTS_FAIL.items() if (w, d) in l] for w in (1, 2) for d in range(len(dies))}
+
+    def die_group(f, w, ix, iy):
+        gw = f.require_group(f"W{w:02d}")
+        _attrs(gw, wafer=w, comment=WAFER_COMMENTS[w])
+        gd = gw.require_group(f"X{ix:+d}Y{iy:+d}")
+        _attrs(gd, die_x=ix, die_y=iy)
+        return gd
+
+    def write_mos(gd, p, date, extra=0.0, open_=False):
+        vgs = np.concatenate([vg for _ in vds])
+        vda = np.concatenate([np.full(vg.size, v) for v in vds])
+        # extra: off-state leakage added by the bake at Vd = 1.1 V, growing as Vd² (GIDL-like),
+        # so the low-Vd curve (and its Vt) hardly changes
+        i = np.full(vgs.size, 1e-13) if open_ else ekv_id(vgs, vda, p) + extra * (vda / vds[-1]) ** 2
+        g = gd.create_group("NMOS_W1_L0.1")
+        _attrs(g, meas="Id(Vg)", device="NMOS_W1_L0.1", type="NMOS", W=1.0, L=0.1, T=25.0, date=date,
+               Vd_steps=np.array(vds), points_per_step=vg.size)
+        _ds(g, "Vg", vgs, "V")
+        _ds(g, "Vd", vda, "V")
+        _ds(g, "Id", i * (1 + 0.002 * rng.standard_normal(i.size)) + 2e-14 * rng.standard_normal(i.size), "A")
+
+    def write_cap(gd, cox, vfb, date):
+        g = gd.create_group("MOSCAP_100x100")
+        _attrs(g, meas="C(V)", device="MOSCAP_100x100", type="MOSCAP", W=100.0, L=100.0, T=25.0, date=date,
+               f_steps=np.array([1e4, 1e5]), points_per_step=v_cv.size)
+        cs = []
+        for fr in (1e4, 1e5):
+            c = cox * (0.35 + 0.65 / (1 + np.exp((v_cv - vfb) / 0.18))
+                       + 0.65 * (1 / (1 + np.exp(-(v_cv - 0.4) / 0.15))) * (1 if fr < 5e4 else 0.05))
+            cs.append(c * (1 + 0.001 * rng.standard_normal(v_cv.size)))
+        _ds(g, "V", np.tile(v_cv, 2), "V")
+        _ds(g, "C", np.concatenate(cs), "F")
+
+    def write_via(gd, r, date):
+        g = gd.create_group("VIA_M1M2_1000")
+        _attrs(g, meas="R", device="VIA_M1M2_1000", type="VIACHAIN", vias=1000, T=25.0, date=date)
+        _ds(g, "I", i_r, "A")
+        _ds(g, "V", r * i_r * (1 + 0.0005 * rng.standard_normal(i_r.size)), "V")
+
+    try:
+        for w in (1, 2):
+            for d, (ix, iy) in enumerate(dies):
+                key = f"{lot}/W{w:02d}/X{ix:+d}Y{iy:+d}"
+                fl = fails[(w, d)]
+                radial = 0.004 * (ix * ix + iy * iy) / 9
+                p0 = MosParams(vt=0.329 + SPLIT_DVT[WAFER_COMMENTS[w].split()[0].split("=")[1]] + radial + rng.normal(0, 0.004),
+                               n=1.352 + rng.normal(0, 0.008), beta=300e-6 * 10, theta=0.9, dibl=0.06, ileak=5e-13)
+                dvt = 0.045 + rng.normal(0, 0.003) if "Vt_cc" in fl else rng.normal(0.003, 0.002)
+                ioff_dec = 2.8 + rng.normal(0, 0.2) if "Ioff" in fl else rng.normal(0.15, 0.08)
+                p1 = MosParams(**{**p0.__dict__, "vt": p0.vt + dvt})
+                ioff0 = float(ekv_id(0.0, vds[-1], p0))
+                leak = max(ioff0 * 10 ** ioff_dec - float(ekv_id(0.0, vds[-1], p1)), 0.0)
+                cox0 = 2.0e-12 * (1 + rng.normal(0, 0.01))
+                vfb = -0.9 + rng.normal(0, 0.01)
+                c_pct = -22 + rng.normal(0, 2) if "Cmax" in fl else rng.normal(-0.5, 0.4)
+                r0 = 1000.0 * (1 + rng.normal(0, 0.02))
+                r_pct = 35 + rng.normal(0, 4) if "R" in fl else rng.normal(2, 1)
+                r1 = 1e9 if (w, d) == HTS_OPEN_VIA else r0 * (1 + r_pct / 100)
+                write_mos(die_group(t0, w, ix, iy), p0, "2026-11-20")
+                write_cap(die_group(t0, w, ix, iy), cox0, vfb, "2026-11-20")
+                write_via(die_group(t0, w, ix, iy), r0, "2026-11-20")
+                ga = die_group(after[w], w, ix, iy)
+                write_mos(ga, p1, "2026-11-28", leak, open_=(w, d) == HTS_RETEST)
+                write_cap(ga, cox0 * (1 + c_pct / 100), vfb, "2026-11-28")
+                write_via(ga, r1, "2026-11-28")
+                if (w, d) == HTS_RETEST:
+                    write_mos(die_group(retest, w, ix, iy), p1, "2026-11-29", leak)
+                t_0 = recipe_truth(p0, vds[0], vds[-1], 1.1, 1.0, 0.1)
+                t_1 = recipe_truth(p1, vds[0], vds[-1], 1.1, 1.0, 0.1)
+                self.truth.hts[key] = {
+                    "Vt_cc_pct": 100 * (t_1["Vt_cc"] - t_0["Vt_cc"]) / abs(t_0["Vt_cc"]),
+                    "Ioff_dec": math.log10((t_1["Ioff"] + leak) / t_0["Ioff"]),
+                    "Cmax_pct": c_pct, "R_pct": 100 * (r1 / r0 - 1), "fails": fl + (["R"] if (w, d) == HTS_OPEN_VIA and "R" not in fl else []),
+                    "retest": (w, d) == HTS_RETEST, "open_via": (w, d) == HTS_OPEN_VIA}
+    finally:
+        for f in [t0, retest, *after.values()]:
+            f.close()
+
+
+Generator.hts = _hts_generate
 
 
 def generate(out_dir: Path = EXAMPLES, seed: int = SEED) -> Path:

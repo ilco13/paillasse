@@ -220,6 +220,22 @@ kbd { font-family: var(--mono); font-size: 11px; border: 1px solid var(--line); 
 .wf-input { padding: 4px 0 8px; border-bottom: 1px dashed var(--line); }
 .wf-plan tr.done td.st { color: var(--ok); font-weight: 600; }
 .wf-plan tr.failed td { color: var(--err); }
+.dialog.wf-config-dlg { width: min(1100px, 96vw); }
+.wf-config { display: grid; gap: 6px; }
+.wf-ptable td { vertical-align: middle; }
+.wf-ptable td input.num { width: 70px; }
+.wf-ptable tr.wf-all td { background: var(--hover); }
+.wf-config-summary td:first-child { color: var(--muted); padding-right: 12px; }
+.fp-btn { max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+.fp-btn.empty { border-color: var(--err); color: var(--err); }
+.fp-btn.warn { border-color: #D55E00; }
+.fp-pop { position: fixed; z-index: 3000; width: 500px; max-height: 330px; display: flex; flex-direction: column; gap: 4px; padding: 6px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 6px 24px rgba(0, 0, 0, .25); }
+.fp-list { overflow: auto; flex: 1; min-height: 80px; }
+.fp-folder { display: block; font-weight: 600; margin-top: 4px; }
+.fp-file { display: block; padding: 1px 0 1px 18px; white-space: nowrap; }
+.fp-file.missing { color: var(--err); }
+.fp-pop .row { display: flex; gap: 6px; justify-content: flex-end; }
 .wf-out, .console-out pre { white-space: pre-wrap; font-family: var(--mono); font-size: 12px; margin: 4px 0; }
 .wf-editor { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; min-width: 900px; }
 .wf-step { display: flex; gap: 6px; align-items: center; padding: 2px 0; }

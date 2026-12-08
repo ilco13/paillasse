@@ -87,9 +87,10 @@ export function registerUiCommands(openWs: OpenFn, closeWs: () => Promise<void>,
   C({name: "db.edit", label: "Edit database…", menu: "Edit", enabled: canEdit, run: (a?: {level?: DbLevel}) => openDatabase(a?.level)})
   C({name: "db.set_attribute", label: "Set attribute on the selected curves…", menu: "Edit", enabled: canEdit, run: () => setAttributeOnSelection()})
   C({name: "analysis.clean", label: "Check cleaning flags…", menu: "Analysis", enabled: canEdit, run: () => cleaningDialog()})
-  for (const r of ["Vt_maxgm", "Vt_cc", "SS", "Ion", "Ioff", "VBD"]) {
+  const MEAS: Record<string, string> = {VBD: "meas=\"I(V) ramp\"", Cmax: "meas=C(V)", R: "meas=R"}
+  for (const r of ["Vt_maxgm", "Vt_cc", "SS", "Ion", "Ioff", "Cmax", "R", "VBD"]) {
     C({name: `analysis.extract.${r}`, label: `Extract ${r}`, menu: "Analysis", enabled: canEdit, run: () => {
-      const sel = browser.text || (r === "VBD" ? "meas=\"I(V) ramp\"" : "meas=Id(Vg)")
+      const sel = browser.text || MEAS[r] || "meas=Id(Vg)"
       openWindow(newExtractionWin(r, sel))
     }})
   }

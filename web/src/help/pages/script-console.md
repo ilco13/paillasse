@@ -25,6 +25,7 @@ Changes are **commands**, applied when the script ends (each one undoable, untic
 | `paillasse.set_attr(level, key, column, value)` | a manual value in [Edit database](database); `key` as in the database tab, e.g. `"K2801/W1"` for a wafer |
 | `paillasse.set_attrs(level, {key: {column: value}})` | many values in one step |
 | `paillasse.exclude(ids, reason)` | excludes curves |
+| `paillasse.tag(ids, tag)`, `paillasse.untag(ids, tag)` | adds or removes a tag; a selection `tag=<tag>` then picks the curves |
 | `paillasse.open_window(kind, selection, **options)` | opens a window: `graph`, `extraction`, `tddb`, `em`, `degradation`, `nvm`, `database` |
 
 Manual values from Edit database are part of the attributes the script sees. Errors in API calls are Python exceptions at the line of the call.

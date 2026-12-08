@@ -88,9 +88,10 @@ def test_sets_spread_over_several_files_are_marked(files):
     for f in files:
         if f["part"]:
             parts[(f["lot"], f["test_plan"], f["release"])].append(f["part"])
-    assert sorted(parts) == [("K2801", "BTI", "r1"), ("K2801", "PARAM_MOS", "r1"), ("K2802", "TDDB_CVS", "r1"), ("K2803", "EM", "r1")]
+    assert sorted(parts) == [("K2801", "BTI", "r1"), ("K2801", "PARAM_MOS", "r1"), ("K2802", "TDDB_CVS", "r1"), ("K2803", "EM", "r1"), ("K2804", "HTS", "t168h")]
     assert sorted(parts[("K2802", "TDDB_CVS", "r1")]) == ["voltage 3.6V", "voltage 3.8V", "voltage 4.0V"]
     assert sorted(parts[("K2801", "PARAM_MOS", "r1")]) == ["wafer 1", "wafer 2"]
+    assert sorted(parts[("K2804", "HTS", "t168h")]) == ["retest", "wafer 1", "wafer 2"]
 
 
 # ---------------------------------------------------------------- loading files

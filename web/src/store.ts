@@ -280,6 +280,15 @@ defineCommand({name: "curves.hide", label: "Hide", undoable: true,
   apply: (d, a: {ids: string[]; hide: boolean}) => { for (const id of a.ids) { if (a.hide) d.hidden[id] = true; else delete d.hidden[id] } }})
 defineCommand({name: "curves.tag", label: "Tag", undoable: true,
   apply: (d, a: {ids: string[]; tag: string}) => { for (const id of a.ids) d.tags[id] = Array.from(new Set([...(d.tags[id] ?? []), a.tag])) }})
+defineCommand({name: "curves.untag", label: "Remove tag", undoable: true,
+  apply: (d, a: {ids: string[]; tag: string}) => {
+    for (const id of a.ids) {
+      if (!d.tags[id]?.includes(a.tag)) continue
+      const rest = d.tags[id].filter(t => t !== a.tag)
+      if (rest.length) d.tags[id] = rest
+      else delete d.tags[id]
+    }
+  }})
 
 defineCommand({name: "window.open", label: "Open window", undoable: true,
   apply: (d, a: {win: Win}) => { d.windows[a.win.id] = a.win; d.order.push(a.win.id) }})

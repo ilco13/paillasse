@@ -77,7 +77,8 @@ class Paillasse:
         return {k: np.asarray(v, dtype=float) for k, v in _call("arrays", id=str(curve_id)).items()}
 
     def extract(self, recipe, ids=None, **params):
-        """Runs an extraction recipe; returns {curve id: value or None}."""
+        """Runs an extraction recipe on the curves it applies to (among `ids` if given, as an
+        extraction window picks them: one per device and file); returns {curve id: value or None}."""
         return _call("extract", recipe=recipe, ids=ids, params=params)
 
     def analyse(self, kind, ids=None, **options):
@@ -95,6 +96,14 @@ class Paillasse:
     def exclude(self, ids, reason=""):
         """Excludes curves (undoable, with the reason)."""
         self.commands.append({"cmd": "curves.exclude", "args": {"ids": list(ids), "reason": str(reason), "mode": "curve"}})
+
+    def tag(self, ids, tag):
+        """Tags curves (undoable); a selection like tag=<tag> then picks them."""
+        self.commands.append({"cmd": "curves.tag", "args": {"ids": [str(i) for i in ids], "tag": str(tag)}})
+
+    def untag(self, ids, tag):
+        """Removes a tag from curves (undoable)."""
+        self.commands.append({"cmd": "curves.untag", "args": {"ids": [str(i) for i in ids], "tag": str(tag)}})
 
     def open_window(self, kind, selection="", **options):
         """Opens a window: graph, extraction, tddb, em, degradation, nvm, database."""

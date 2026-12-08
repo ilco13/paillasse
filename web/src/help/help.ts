@@ -18,7 +18,7 @@ export const CONTENTS: [string, string[]][] = [
   ["Workspaces and data", ["workspaces", "data-selector", "data-browser", "language", "database"]],
   ["Graphs and selection", ["graph", "selection", "inspector"]],
   ["Analyses", ["cleaning", "extraction", "tddb", "em", "degradation", "nvm", "jedec"]],
-  ["Workflows", ["workflows", "script-console"]],
+  ["Workflows", ["workflows", "hts", "script-console"]],
   ["Reports", ["report"]],
   ["Reference", ["commands", "shortcuts", "standards", "standards-tddb", "standards-em", "standards-hci", "standards-bti", "standards-nvm", "examples"]],
 ]

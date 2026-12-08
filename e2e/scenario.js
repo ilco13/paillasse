@@ -232,6 +232,10 @@ function assert(c, msg) { if (!c) throw new Error("assertion failed: " + msg) }
   assert(/result: 2(\.0)?\b/.test(await p.locator("[data-status=console]").innerText()), "console: EM n = 2")
   await p.click("[data-menu=Workflow]"); await p.click("[data-cmd='workflow.run']")
   await p.click("button[data-action=wf-run][data-wf=mos-vt-ss-ion]")
+  // every workflow with parameters starts with its configuration window
+  await p.waitForSelector("[data-status=wf-config] [data-param=group] select")
+  await p.click("[data-action=wf-config-ok]")
+  await p.waitForSelector("[data-status=wf-config-summary]")
   await p.click("[data-action=wf-validate]")
   await p.waitForSelector("[data-status=wf-ok]")
   await p.click("[data-action=wf-go]")
@@ -243,6 +247,63 @@ function assert(c, msg) { if (!c) throw new Error("assertion failed: " + msg) }
   const runs = (await doc()).runs
   assert(runs.length === 1 && runs[0].workflow === "reference/mos-vt-ss-ion" && runs[0].data_hash, "the run and its provenance are in the workspace")
   await p.waitForTimeout(3000)
+
+  step("7e", "HTS / stress voiding: configuration window (parameters, before and after files, difference, criterion), run, changes per device")
+  await p.click("[data-menu=Workflow]"); await p.click("[data-cmd='workflow.run']")
+  await p.click("button[data-action=wf-run][data-wf=hts-stress-voiding]")
+  await p.waitForSelector("[data-status=wf-config] table[data-param=checks] tr[data-row]")
+  const cfgRows = () => p.$$eval("table[data-param=checks] tr[data-row]", trs => trs.map(tr => [tr.querySelector("[data-col=parameter] select").value,
+    tr.querySelector("[data-col=before] button").textContent, tr.querySelector("[data-col=after] button").textContent,
+    tr.querySelector("[data-col=operation] select").value, tr.querySelector("[data-col=criterion] input").value]))
+  let rows = await cfgRows()
+  assert(rows.length === 4 && rows.map(r => r[0]).join() === "Vt_cc,Ioff,Cmax,R" && rows[1][3] === "decades" && rows[1][4] === "2" && rows[0][4] === "10"
+    && rows.every(r => r[1] === "K2804_HTS_t0.h5" && /^3 files: K2804_HTS_t168h_W01.h5, K2804_HTS_t168h_W02.h5, K2804_HTS_t168h_retest.h5/.test(r[2])),
+    "configuration: one row per parameter with before and after files, difference and criterion: " + JSON.stringify(rows))
+  // the after files of every row at once, from the drop-down list: drop the retest file, then take it again
+  await p.click("[data-col-all=after] button")
+  await p.waitForSelector("[data-popup=files] [data-file]")
+  await p.fill("[data-field=fp-filter]", "K2804 t168h")
+  assert(await p.locator("[data-popup=files] [data-file]").count() === 3, "the filter keeps the three t168h files")
+  await p.click("[data-popup=files] [data-file$='t168h_retest.h5'] input")
+  rows = await cfgRows()
+  assert(rows.every(r => /^2 files/.test(r[2])), "every row: two after files " + JSON.stringify(rows))
+  await p.click("[data-popup=files] [data-file$='t168h_retest.h5'] input")
+  await p.click("[data-action=fp-done]")
+  rows = await cfgRows()
+  assert(rows.every(r => /^3 files/.test(r[2])), "every row: three after files again")
+  await p.screenshot({path: `${OUT}/3e-hts-config.png`})
+  await p.click("[data-action=wf-config-ok]")
+  await p.waitForSelector("[data-status=wf-config-summary]")
+  await p.click("[data-action=wf-validate]")
+  await p.waitForSelector("[data-status=wf-ok]")
+  assert(/4 file\(s\) chosen in the configuration, 4 to load/.test(await p.locator(".wf-plan").innerText()), "the plan loads the four files")
+  await p.click("[data-action=wf-go]")
+  await p.waitForSelector("[data-status=wf-review]", {timeout: 180000})
+  const htsReview = await p.locator("[data-status=wf-review]").innerText()
+  assert(/1 done, 0 skipped, 0 failed/.test(htsReview) && /Devices out of criterion/i.test(htsReview), "HTS run: " + htsReview.slice(0, 300))
+  await p.screenshot({path: `${OUT}/3f-hts-review.png`})
+  await p.keyboard.press("Escape"); await idle()
+  const d7 = await doc()
+  const hstat = Object.values(d7.db.values.device ?? {}).flatMap(v => Object.entries(v).filter(([k]) => /^HTS_.+_status$/.test(k)).map(([k, x]) => `${k}=${x}`))
+  const fails = hstat.filter(x => x.endsWith("=fail"))
+  assert(hstat.length === 4 * 58 && fails.length === 9 && fails.filter(x => x.startsWith("HTS_R_")).length === 4, `pass or fail per device and parameter (${hstat.length}, ${fails})`)
+  const htsWins = Object.values(d7.windows).filter(w => w.title.startsWith("HTS "))
+  assert(htsWins.length === 8, "a box plot and a distribution per parameter: " + htsWins.map(w => w.title))
+  g = await drawn(htsWins.find(w => w.title.startsWith("HTS Vt_cc") && w.type === "box").id)
+  assert(g.n === 58 && !g.errors.length && Math.abs(Number(g.rows[0][3]) - 1.06) < 0.3, `ΔVt box plot: 58 devices, median about +1 % (${g.n}, ${JSON.stringify(g.rows)}) ${g.errors}`)
+  // the graph window alone, without the floating windows above it
+  const shot = async (id, file) => {
+    await p.evaluate(id => { const pa = window.__paillasseData.app.dv.getPanel(id); pa?.api.setActive(); pa?.api.maximize() }, id)
+    await p.evaluate(() => document.querySelectorAll(".dv-resize-container").forEach(e => e.style.visibility = "hidden"))
+    await p.waitForTimeout(1500)
+    await p.screenshot({path: `${OUT}/${file}`})
+    await p.evaluate(id => { document.querySelectorAll(".dv-resize-container").forEach(e => e.style.visibility = ""); window.__paillasseData.app.dv.getPanel(id)?.api.exitMaximized() }, id)
+  }
+  await shot(htsWins.find(w => w.title.startsWith("HTS Vt_cc") && w.type === "box").id, "3g-hts-box.png")
+  g = await drawn(htsWins.find(w => w.title.startsWith("HTS Ioff") && w.type === "cdf").id)
+  assert(g.n === 58 && !g.errors.length, `ΔIoff distribution (${g.n}) ${g.errors}`)
+  await shot(htsWins.find(w => w.title.startsWith("HTS Ioff") && w.type === "cdf").id, "3h-hts-cdf.png")
+  for (const w of htsWins) await p.evaluate(id => window.__paillasse.dispatch("window.close", {id}), w.id)
 
   step(8, "report, close, reopen on a smaller screen")
   await p.click("[data-menu=File]"); await p.click("[data-cmd='report.export']")
@@ -268,13 +329,13 @@ function assert(c, msg) { if (!c) throw new Error("assertion failed: " + msg) }
   // the whole undo history survives the reopen, step for step
   assert(await hist() === histBefore, "undo history restored identical")
   assert(await p.evaluate(() => window.__paillasse.pos) >= 5, "undo history restored")
-  // undo back to the last window opened, then redo everything: the document is as it was
+  // undo back to the last window opened or closed, then redo everything: the document is as it was
   let undone = 0
   while ((await doc()).order.length === before) {
-    assert(await p.evaluate(() => window.__paillasse.canUndo), "a window was opened in this session")
+    assert(await p.evaluate(() => window.__paillasse.canUndo), "a window was opened or closed in this session")
     await p.keyboard.press("Control+z"); undone++
   }
-  assert((await doc()).order.length === before - 1, "undo after reopening closes the last window opened")
+  assert(Math.abs((await doc()).order.length - before) === 1, "undo after reopening opens or closes one window")
   for (let i = 0; i < undone; i++) await p.keyboard.press("Control+y")
   assert(JSON.stringify(await doc()) === docBefore, "redo gives the document back exactly")
 

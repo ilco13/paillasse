@@ -24,15 +24,23 @@
         "label": {"type": "string"},
         "needs": {"type": "object", "description": "What the bound data must contain: test_plan, meas (list), fields (list).",
           "properties": {"test_plan": {"type": "string"}, "meas": {"type": "array", "items": {"type": "string"}}, "fields": {"type": "array", "items": {"type": "string"}}}},
-        "example": {"type": ["object", "null"], "description": "The recorded data query, offered when binding."}
+        "example": {"type": ["object", "null"], "description": "The recorded data query, offered when binding."},
+        "from_param": {"type": "string", "description": "Bind to the HDF5 files chosen in this parameter (a files parameter, or a table with files columns): they are loaded if they are not already."}
       }}},
     "params": {"type": "array", "items": {
       "type": "object", "required": ["name", "type"], "additionalProperties": false,
       "properties": {
         "name": {"type": "string", "pattern": "^[A-Za-z_][\\w]*$"},
-        "type": {"enum": ["number", "text", "boolean", "choice"]},
-        "label": {"type": "string"}, "unit": {"type": "string"},
-        "default": {}, "choices": {"type": "array"}
+        "type": {"enum": ["number", "text", "boolean", "choice", "files", "table"], "description": "files: HDF5 files picked from the data folders (a list of paths); table: rows of values, one column per entry of columns."},
+        "label": {"type": "string"}, "unit": {"type": "string"}, "help": {"type": "string"},
+        "default": {}, "choices": {"type": "array"},
+        "columns": {"type": "array", "minItems": 1, "items": {
+          "type": "object", "required": ["name", "type"], "additionalProperties": false,
+          "properties": {
+            "name": {"type": "string", "pattern": "^[A-Za-z_][\\w]*$"},
+            "type": {"enum": ["number", "text", "boolean", "choice", "files"]},
+            "label": {"type": "string"}, "unit": {"type": "string"}, "default": {}, "choices": {"type": "array"}
+          }}}
       }}},
     "steps": {"type": "array", "minItems": 1, "items": {
       "type": "object", "required": ["id"], "additionalProperties": false,

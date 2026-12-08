@@ -32,6 +32,7 @@ Undo and redo are in the title bar (↶ ↷); every document command is one undo
 {{command:curves.keep_only}}
 {{command:curves.hide}}
 {{command:curves.tag}}
+{{command:curves.untag}}
 
 ## Analyses
 

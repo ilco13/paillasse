@@ -38,6 +38,7 @@ const EXAMPLES: Record<string, any> = {
   "curves.keep_only": {keep: ["c1"], among: ["c1", "c7", "c8"], mode: "manual"},
   "curves.hide": {ids: ["c3"], hide: true},
   "curves.tag": {ids: ["c3", "c4"], tag: "check"},
+  "curves.untag": {ids: ["c3"], tag: "odd"},
   "window.open": {win: {id: "g2", kind: "graph", title: "Second", x: "Vd", y: "Id", layers: []}},
   "window.close": {id: "t1"},
   "window.set": {id: "g1", patch: {title: "Renamed", ylog: true}},

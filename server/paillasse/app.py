@@ -428,7 +428,8 @@ def create_app(cfg: Config, proxy_secret: str | None, web_dist: Path | None = No
             if method == "extract":
                 if a["recipe"] not in extract.RECIPES:
                     raise ValueError(f"unknown recipe {a['recipe']} (recipes: {', '.join(extract.RECIPES)})")
-                sel = a.get("ids") or extract.recipe_curves(a["recipe"], [metas[i] for i in ids if i in metas])
+                # among the given curves (or all), those the recipe runs on, as in an extraction window
+                sel = extract.recipe_curves(a["recipe"], [metas[i] for i in (a.get("ids") or ids) if i in metas])
                 return {c["id"]: extract.run_recipe(a["recipe"], c, a.get("params") or None).to_dict()["value"]
                         for c in get_curves(h, sel, excl, attrs=attrs)}
             if method == "analyse":

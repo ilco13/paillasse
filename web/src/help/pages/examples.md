@@ -11,6 +11,7 @@ Paillasse ships with **example HDF5 files** (in `examples/hdf5`, shown as **Exam
 | `T28LP/M28A` | `…_EM`, `…_HCI`, `…_BTI`, `K2801_NVM` | R(t) electromigration at three (j, T) conditions; Idsat drift under hot-carrier stress; NBTI ΔVt with recovery; NVM endurance and retention bakes |
 | `T28LP/M28A` | `EXT01_LABX_IDVG` | a "foreign lab" file: other dataset names (VGATE, IDRAIN in mA) |
 | `T40HV/M40A` | `H4001_PARAM_MOS_r1/r2` | a second technology (5 V devices) |
+| `T28LP/M28A` | `K2804_HTS_t0`, `K2804_HTS_t168h_W01/_W02/_retest` | HTS / stress voiding: the same NMOS, MOS capacitors and via chains before and after a 250 °C bake (see [HTS / stress voiding](hts)) |
 
 Some sets are **spread over several files**, as test benches often write them: `K2801_PARAM_MOS_r1` (one file per wafer), `K2802_TDDB_CVS` (one per stress voltage), `K2803_EM` (one per temperature), `K2801_BTI` (one per gate bias). Load the parts together; analyses then give the same result as with a single file.
 

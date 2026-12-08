@@ -97,6 +97,29 @@ def ioff(vg, i, vg_off: float = 0.0) -> Value:
     return v
 
 
+def cmax(v, c) -> Value:
+    """The largest |C| of a C(V) curve (the oxide capacitance on the accumulation plateau)."""
+    v, c = np.asarray(v, float), np.abs(np.asarray(c, float))
+    ok = np.isfinite(v) & np.isfinite(c)
+    if ok.sum() < 3:
+        return missing("fewer than 3 points", op="cmax")
+    i = int(np.argmax(np.where(ok, c, -np.inf)))
+    return Value(float(c[i]), kind="measured", method={"op": "cmax", "V": float(v[i])},
+                 construction=[{"type": "point", "x": float(v[i]), "y": float(c[i]), "label": "Cmax"}])
+
+
+def resistance(i, v) -> Value:
+    """R = dV/dI by a straight-line fit of V against I."""
+    i, v = np.asarray(i, float), np.asarray(v, float)
+    ok = np.isfinite(i) & np.isfinite(v)
+    if ok.sum() < 2 or np.ptp(i[ok]) == 0:
+        return missing("needs two currents", op="resistance")
+    slope, icpt = np.polyfit(i[ok], v[ok], 1)
+    return Value(float(slope), kind="fitted", method={"op": "resistance", "offset_V": float(icpt)},
+                 construction=[{"type": "segment", "x": [float(i[ok].min()), float(i[ok].max())],
+                                "y": [float(slope * i[ok].min() + icpt), float(slope * i[ok].max() + icpt)], "label": "fit"}])
+
+
 # ---------------------------------------------------------------- events / breakdown
 
 def detect_event(x, y, criteria: list[dict], which: str = "first", direction: str = "up",
@@ -183,6 +206,9 @@ RECIPES = {
     "Ion": {"label": "Ion at Vg = Vdd", "unit": "A", "op": "ion", "needs": {"meas": "Id(Vg)", "secondary": "sat"}},
     "Ioff": {"label": "Ioff at Vg = 0, Vd = Vdd", "unit": "A", "op": "ioff", "needs": {"meas": "Id(Vg)", "secondary": "sat"},
              "params": {"vg_off": 0.0}},
+    "Cmax": {"label": "Maximum capacitance (accumulation or inversion plateau), lowest frequency", "unit": "F", "op": "cmax",
+             "needs": {"meas": "C(V)", "secondary": "lin"}},
+    "R": {"label": "Resistance (slope of V against I)", "unit": "Ω", "op": "resistance", "needs": {"meas": "R"}},
     "VBD": {"label": "Ramp breakdown voltage", "unit": "V", "op": "breakdown", "needs": {"meas": "I(V) ramp"},
             "params": {"criteria": [{"kind": "jump_up", "ratio": 10, "persistence": 2},
                                     {"kind": "compliance", "level": 1e-3}]}},
@@ -210,6 +236,10 @@ def run_recipe(name: str, curve: dict, params: dict | None = None) -> Value:
             return ion(x, y, float(p.get("vdd", attrs.get("Vd", 1.1))))
         if op == "ioff":
             return ioff(x, y, float(p.get("vg_off", 0.0)))
+        if op == "cmax":
+            return cmax(x, y)
+        if op == "resistance":
+            return resistance(x, y)
         if op == "breakdown":
             ev = detect_event(x, y, p["criteria"])
             if not ev["event"]:
@@ -223,7 +253,8 @@ def run_recipe(name: str, curve: dict, params: dict | None = None) -> Value:
 
 def recipe_curves(recipe: str, metas: list[dict]) -> list[str]:
     """The curves a recipe runs on, as the extraction window picks them: the recipe's
-    measurement, and per device the lowest (lin) or highest (sat) secondary value."""
+    measurement, and per device and file the lowest (lin) or highest (sat) secondary value (a
+    device measured in two files, before and after a stress, keeps one curve in each)."""
     need = RECIPES[recipe]["needs"]
     ms = [m for m in metas if m["attrs"].get("meas") == need["meas"]]
     sec = need.get("secondary")
@@ -232,7 +263,7 @@ def recipe_curves(recipe: str, metas: list[dict]) -> list[str]:
     by: dict[tuple, list] = {}
     for m in ms:
         a = m["attrs"]
-        k = (a.get("lot"), a.get("wafer"), a.get("die"), a.get("device"), a.get("release"))
+        k = (a.get("lot"), a.get("wafer"), a.get("die"), a.get("device"), a.get("release"), a.get("source_file"))
         try:
             v = float(a.get(a.get("secondary") or "", 0) or 0)
         except (TypeError, ValueError):
