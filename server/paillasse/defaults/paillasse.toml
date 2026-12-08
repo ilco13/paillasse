@@ -8,6 +8,12 @@ list = ["alice", "bob", "admin"]
 # Admin role (the "admin list on the server").
 admins = ["admin"]
 
+[data]
+# HDF5 files are read from the data folder (hdf5/ in the data root: put files there, or use
+# "Upload HDF5 files…" in Load data) and from the example files that ship with the program.
+# examples = "default" uses <program>/examples/hdf5; give another folder, or "" to hide them.
+examples = "default"
+
 [implementations]
 identity = "local-proxy"        # portal: "portal-header"
 data_provider = "mock"          # portal: "company-api"

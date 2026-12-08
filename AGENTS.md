@@ -1,7 +1,7 @@
 # Notes for coding agents
 
 - Spec: `docs/spec/mockup.md` (mockup) and the full spec it links to; coverage in `docs/spec/requirements.md`.
-- Layout: `server/paillasse/` (FastAPI backend, aiohttp proxy, analysis, workspaces, mock generator),
+- Layout: `server/paillasse/` (FastAPI backend, aiohttp proxy, analysis, workspaces),
   `web/` (TypeScript, Vite, BokehJS through `web/src/graphs/adapter.ts` only, dockview), `tests/`
   (pytest), `e2e/` (Playwright scenario), `scripts/` (setup, bundle).
 - No mockup-only code paths: differences live in `server/paillasse/infra/local.py` vs `company.py`,
@@ -21,5 +21,7 @@
   some page and every link must resolve (`web/tests/help.test.ts`); update the pages with the code.
 - Workflows (`server/paillasse/workflows/`): the schema is `schema.json`; scripts run only through
   `sandbox.py` (keep its checks and limits); reference workflows live in `workflows/reference/`.
-- Mock data is seeded: true values are in `hdf5/truth.json`; analysis tests compare against them.
+- Data: the app reads HDF5 files only (`examples/hdf5`, read-only, and the data folder). The example files
+  are committed, with their true values in `examples/hdf5/truth.json`; analysis tests compare against them.
+  To change them, edit and run `scripts/make_example_data.py`, then commit the files (`--check` must pass).
 - Dependencies are pinned (`pyproject.toml`, `requirements*.lock`, `web/package-lock.json`).

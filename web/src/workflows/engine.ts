@@ -184,6 +184,7 @@ function describe(cmd: string, a: any): string {
 
 export function queryLabel(q: any): string {
   if (!q) return ""
+  if (q.files) return `${q.files.length} file(s): ${q.files.map((p: string) => p.slice(p.lastIndexOf("/") + 1)).join(", ")}`
   const lots = [...new Set((q.wafers ?? []).map((w: any) => w.lot))]
   return `${q.technology}/${q.maskset} ${lots.join(",")} · ${(q.test_plans ?? []).map((t: any) => t.name).join(", ")}`
 }

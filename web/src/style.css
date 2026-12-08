@@ -230,3 +230,30 @@ kbd { font-family: var(--mono); font-size: 11px; border: 1px solid var(--line); 
 .pane.console { display: flex; flex-direction: column; gap: 6px; padding: 6px; overflow: hidden; }
 .console-code { flex: 0 0 auto; min-height: 180px; resize: vertical; }
 .console-out { flex: 1; overflow: auto; border-top: 1px solid var(--line); padding-top: 4px; }
+
+/* Load data: Files and By lot tabs */
+.dialog.dataselector { width: min(1100px, 96vw); }
+.ds-tabs { display: flex; gap: 4px; margin-bottom: 8px; }
+.ds-tabs button { border-radius: 6px 6px 0 0; }
+.ds-tabs button.on { background: var(--accent-bg); font-weight: 600; }
+.ds-files-tab { display: flex; flex-direction: column; gap: 6px; }
+.ds-bar { display: flex; gap: 6px; }
+.ds-bar input[type=search] { flex: 1; min-width: 120px; }
+.ds-files { border: 1px solid var(--line); border-radius: 6px; height: 52vh; overflow: auto; font-size: 12px; }
+.ds-src { position: sticky; top: 0; background: var(--panel); padding: 4px 6px; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 4px; z-index: 1; }
+.ds-src .twisty { padding: 0 4px; border: 0; background: none; }
+.ds-dir { display: block; padding: 4px 6px 2px 14px; font-weight: 600; }
+.ds-empty { padding: 6px 22px; }
+.ds-file { display: grid; grid-template-columns: 18px minmax(180px, 2fr) minmax(170px, 1.6fr) minmax(0, 1.3fr) minmax(0, 2fr) 92px; gap: 8px; align-items: center; padding: 2px 6px 2px 30px; cursor: pointer; }
+.ds-file:hover { background: var(--hover); }
+.ds-file.on { background: var(--accent-bg); }
+.ds-file.err { color: var(--muted); cursor: default; grid-template-columns: auto auto 1fr; }
+.ds-err { color: #b3261e; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ds-name { font-family: var(--mono, monospace); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ds-tags .tag { display: inline-block; padding: 0 5px; margin-right: 3px; border-radius: 8px; background: var(--hover); }
+.ds-set { font-size: 11px; padding: 0 6px; justify-self: start; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.ds-file > .n { text-align: right; }
+.ds-tags { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.ds-meas { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@container (max-width: 700px) { .ds-meas { display: none; } }
+@media (max-width: 800px) { .ds-file { grid-template-columns: auto 1fr auto; } .ds-tags, .ds-meas, .ds-set { display: none; } }

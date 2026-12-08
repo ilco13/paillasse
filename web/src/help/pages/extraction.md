@@ -8,7 +8,7 @@ Open one from **Analysis › Extract …**; change the recipe and the selection 
 
 {{recipes}}
 
-A recipe can name the sub-curve it needs: Vt is taken on the linear-region curve (the lowest Vd), Ion on the saturation curve (the highest Vd). With two releases, each release gets its own value.
+A recipe can name the sub-curve it needs: Vt is taken on the linear-region curve (the lowest Vd), Ion and Ioff on the saturation curve (the highest Vd); the curves at the other drain voltages are left for graphs (for example Id–Vg coloured by `Vd`). With two releases, each release gets its own value.
 
 ## The window
 
@@ -24,4 +24,5 @@ Extracted values become attributes of the curves: use `Vt_maxgm` in any graph (Y
 {{command:analysis.extract.Vt_cc}}
 {{command:analysis.extract.SS}}
 {{command:analysis.extract.Ion}}
+{{command:analysis.extract.Ioff}}
 {{command:analysis.extract.VBD}}

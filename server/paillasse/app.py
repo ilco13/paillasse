@@ -121,6 +121,25 @@ def create_app(cfg: Config, proxy_secret: str | None, web_dist: Path | None = No
         lots = sorted({w["lot"] for w in b["wafers"]})
         return {"test_plans": plans, "existing": infra.results.counts_for(b["maskset"], lots)}
 
+    # ------------------------------------------------------------ HDF5 files
+    @app.get("/api/data/files")
+    def data_files():
+        """Every HDF5 file (examples and data folder) with what it holds."""
+        return {"files": infra.data.files(), "upload_limit_mb": int(cfg.server.get("upload_limit_mb", 200))}
+
+    @app.post("/api/data/upload")
+    async def data_upload(request: Request, files: list[UploadFile] = File(...)):
+        """Add HDF5 files to the data folder (uploads/<user>/). Each file is checked first."""
+        u = user_of(request)
+        added, errors = [], []
+        for f in files:
+            content = await f.read()
+            try:
+                added.append(await run_in_threadpool(infra.data.upload, u, f.filename or "file.h5", content))
+            except ValueError as e:
+                errors.append({"file": f.filename, "error": str(e)})
+        return {"added": added, "errors": errors}
+
     @app.post("/api/catalog/rescan")
     def rescan():
         infra.data.rescan()
@@ -158,7 +177,7 @@ def create_app(cfg: Config, proxy_secret: str | None, web_dist: Path | None = No
             raise HTTPException(404, str(e))
         return {"session": h.session, "owner": h.owner, "name": h.name, "readonly": h.readonly, "meta": h.meta(),
                 "state": h.state(), "last_seq": h.last_seq, "curves": h.curve_metas(),
-                "changed_sources": h.changed_sources(cfg.hdf5_dir)}
+                "changed_sources": h.changed_sources(infra.data.resolve)}
 
     @app.post("/api/ws/{session}/close")
     async def close_ws(request: Request, session: str):
@@ -210,7 +229,13 @@ def create_app(cfg: Config, proxy_secret: str | None, web_dist: Path | None = No
         b = await request.json()
 
         def work():
-            curves = infra.data.load(b["technology"], b["maskset"], b["wafers"], b["test_plans"])
+            try:
+                if b.get("files"):  # chosen files (optionally some of their wafers)
+                    curves = infra.data.load_files(b["files"], b.get("wafers") or None)
+                else:  # technology, maskset, wafers, test plans
+                    curves = infra.data.load(b["technology"], b["maskset"], b["wafers"], b["test_plans"])
+            except KeyError as e:
+                raise HTTPException(404, str(e).strip("'"))
             load_id = b.get("load_id") or uuid.uuid4().hex[:12]
             h.add_curves(load_id, curves)
             flags = cleaning.clean([{"id": c.id, "attrs": c.attrs, "arrays": c.arrays, "x": c.x, "y": c.y} for c in curves])

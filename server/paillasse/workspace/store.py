@@ -213,13 +213,14 @@ class Handle:
             row = self.conn.execute("SELECT MAX(seq) FROM commands").fetchone()
         return int(row[0] or 0)
 
-    def changed_sources(self, data_root: Path) -> list[dict]:
+    def changed_sources(self, resolve) -> list[dict]:
+        """Source files gone or changed since they were loaded. resolve(path) -> Path | None."""
         from ..data.hdf5_reader import file_hash
 
         out = []
         for s in self.sources():
-            p = data_root / s["path"]
-            if not p.exists():
+            p = resolve(s["path"])
+            if p is None or not p.exists():
                 out.append({"path": s["path"], "problem": "missing"})
             elif file_hash(p) != s["hash"]:
                 out.append({"path": s["path"], "problem": "changed since loaded"})

@@ -88,6 +88,15 @@ def ion(vg, i, vdd: float) -> Value:
     return v
 
 
+def ioff(vg, i, vg_off: float = 0.0) -> Value:
+    """Off-state current: |Id| at Vg = vg_off (0 V) on the saturation curve."""
+    v = value_at(vg, np.abs(np.asarray(i, float)), vg_off)
+    v.method.update(op="ioff", Vg=vg_off)
+    if v.ok:
+        v.construction = [{"type": "point", "x": vg_off, "y": v.value, "label": "Ioff"}]
+    return v
+
+
 # ---------------------------------------------------------------- events / breakdown
 
 def detect_event(x, y, criteria: list[dict], which: str = "first", direction: str = "up",
@@ -172,6 +181,8 @@ RECIPES = {
               "needs": {"meas": "Id(Vg)", "secondary": "lin"}, "params": {"i_ref": 1e-7}},
     "SS": {"label": "Subthreshold slope", "unit": "mV/dec", "op": "ss", "needs": {"meas": "Id(Vg)", "secondary": "lin"}},
     "Ion": {"label": "Ion at Vg = Vdd", "unit": "A", "op": "ion", "needs": {"meas": "Id(Vg)", "secondary": "sat"}},
+    "Ioff": {"label": "Ioff at Vg = 0, Vd = Vdd", "unit": "A", "op": "ioff", "needs": {"meas": "Id(Vg)", "secondary": "sat"},
+             "params": {"vg_off": 0.0}},
     "VBD": {"label": "Ramp breakdown voltage", "unit": "V", "op": "breakdown", "needs": {"meas": "I(V) ramp"},
             "params": {"criteria": [{"kind": "jump_up", "ratio": 10, "persistence": 2},
                                     {"kind": "compliance", "level": 1e-3}]}},
@@ -197,6 +208,8 @@ def run_recipe(name: str, curve: dict, params: dict | None = None) -> Value:
             return subthreshold_slope(x, y, i_max=icc)
         if op == "ion":
             return ion(x, y, float(p.get("vdd", attrs.get("Vd", 1.1))))
+        if op == "ioff":
+            return ioff(x, y, float(p.get("vg_off", 0.0)))
         if op == "breakdown":
             ev = detect_event(x, y, p["criteria"])
             if not ev["event"]:

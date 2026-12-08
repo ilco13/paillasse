@@ -25,8 +25,7 @@ Options: `--user alice --user bob` (one browser port per user: 8443, 8444, …),
 `--http` (plain http fallback), `--no-browser`. Other commands:
 
 ```
-python start-paillasse.py reset --yes       # restore the mock data, empty the users' folders
-python start-paillasse.py generate --seed N # regenerate the mock data
+python start-paillasse.py reset --yes       # empty the users' folders (workspaces, shared results)
 ```
 
 Stop with File › Quit, or by closing the console window: open workspaces are written back first.
@@ -36,7 +35,7 @@ Stop with File › Quit, or by closing the console window: open workspaces are w
 | Interface | Mockup implementation | Portal implementation |
 | --- | --- | --- |
 | Identity | local proxy header + user list (`config/paillasse.toml`) | portal header from LDAP |
-| Data provider | mock provider + local HDF5 scan (`hdf5/`) | company data API |
+| Data provider | HDF5 files: the examples (`examples/hdf5`) and the data folder (`hdf5/`) | company data API |
 | File storage | local data root (`users/<name>/`) | NFS |
 | Results, team index, leases | `shared/results.sqlite` | MariaDB |
 | Wafer geometry | `config/wafer_geometry.json` | data API |
@@ -45,8 +44,17 @@ Stop with File › Quit, or by closing the console window: open workspaces are w
 The local proxy serves `https://localhost:8443` with a self-signed certificate made at first start,
 adds the identity header and enforces the portal's security policy (WebAssembly allowed, no `eval`).
 
-Data root (default `paillasse-data/` next to the program): `hdf5/` (mock data and `truth.json`, the
-generator's true values), `users/<name>/`, `shared/`, `cache/`, `config/`.
+Data root (default `paillasse-data/` next to the program): `hdf5/` (your HDF5 files, and the ones
+uploaded from Load data), `users/<name>/`, `shared/`, `cache/`, `config/`.
+
+## Data
+
+The app has no built-in data: it reads HDF5 files. **File › Load data… › Files** lists them, by
+folder, and loads one or several; files can be uploaded from the browser. The example files ship in
+`examples/hdf5` (read-only; MOS parameters with Id–Vg at three Vd, Id–Vd, C(V), TDDB, EM, HCI, BTI,
+NVM, ramps; some sets spread over several files on purpose) with the model's true values in
+`examples/hdf5/truth.json`. They were written once by `scripts/make_example_data.py`, which is not
+part of the app; `--check` verifies that the committed files match it.
 
 ## The first demo
 

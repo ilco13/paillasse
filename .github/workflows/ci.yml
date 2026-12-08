@@ -58,7 +58,7 @@ jobs:
       - run: pip install uv
       - run: python scripts/setup_dev.py
       - run: .venv\Scripts\python.exe scripts/make_bundle.py --out dist
-      - name: Smoke test the bundle (unzip, start, generate nothing, answer)
+      - name: Smoke test the bundle (unzip, start, answer)
         shell: pwsh
         run: |
           Expand-Archive dist\paillasse-*-win_amd64.zip -DestinationPath bundle

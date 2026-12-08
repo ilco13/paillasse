@@ -48,7 +48,7 @@ def main() -> int:
     url = f"https://localhost:{port}/"
     try:
         ctx = ssl.create_default_context(); ctx.check_hostname = False; ctx.verify_mode = ssl.CERT_NONE
-        for _ in range(300):  # first start generates the mock data
+        for _ in range(300):
             try:
                 urllib.request.urlopen(url, context=ctx, timeout=2); break
             except Exception:

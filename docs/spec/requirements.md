@@ -11,7 +11,9 @@ number the mockup's own requirements, so every test can say what it checks.
 | MK-IT-03 | Security policy: WebAssembly allowed, no `eval` / `new Function` (CSP from the proxy) | `e2e/scenario.js` (fails on any CSP violation) |
 | MK-IT-04 | HTTPS / wss with a self-signed certificate made at first start; plain http fallback (`--http`) | `server/paillasse/certs.py`, manual start |
 | MK-IT-05 | Results, team index and leases in local SQLite with versioned migrations | `tests/test_results_store.py` |
-| MK-DATA-01 | Seeded generator writes the mock HDF5 data with its true values (`hdf5/truth.json`) | `tests/conftest.py` (generates), all analysis tests |
+| MK-DATA-01 | Example HDF5 files ship with the app (`examples/hdf5`, read-only) with their true values (`truth.json`); written once by `scripts/make_example_data.py` (not part of the app); some sets spread over several files | `tests/test_example_files.py::test_examples_match_the_script_that_made_them`, all analysis tests |
+| MK-DATA-03 | Load data › Files: every HDF5 file (examples, data folder) with what it holds, one or several loaded together, sets in several files marked, upload checked files to the data folder; By lot reads every file of a set | `tests/test_example_files.py`, e2e steps 2 and 7c |
+| MK-DATA-04 | Use cases on the example files: Id–Vg at three Vd (Vt, SS, Ion, Ioff, DIBL vs truth), box plot by split, wafer maps (radial bowl), distributions (Pelgrom), matched pairs, Id–Vd, C(V), TDDB, EM, HCI, BTI, NVM, ramps | `tests/test_example_files.py`, e2e step 6b |
 | MK-DATA-02 | Data selector technology → maskset → wafers → test plans and releases, two releases of one test plan, "latest per wafer" | `tests/test_api.py::test_catalog_and_load`, e2e step 2 |
 | MK-UI-01 | Four screen zones in dockview (menu/toolbar, side bar, desktop of windows, inspector, status bar) | e2e (all steps) |
 | MK-UI-02 | Windows docked or floating (MDI mode), side panels dockable left or right | Window and View menus; manual |

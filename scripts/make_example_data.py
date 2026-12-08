@@ -1,12 +1,18 @@
-"""Seeded mock data generator (REQ-MOCK-001..006).
+"""Writes the example HDF5 files (examples/hdf5) and their true values (examples/hdf5/truth.json).
 
-One command regenerates every HDF5 file of the mock catalogue from a seed. The true
-values are written next to the files (hdf5/truth.json), so tests can check that every
-extraction and analysis recovers them.
+The app has no built-in data: it reads HDF5 files. This script made the example files that
+ship with it, from a fixed seed; it is not part of the app and does not run at start-up.
+Run it only to change the examples, then commit the files:
+
+    .venv/bin/python scripts/make_example_data.py            (writes examples/hdf5)
+    .venv/bin/python scripts/make_example_data.py --check    (the committed files match the script)
+
+Some sets are spread over several files on purpose (one file per wafer, stress voltage,
+temperature or gate bias), as test benches often write them: loading must combine them.
 
 File layout (the one the HDF5 mapping in config/hdf5_mapping.json expects):
 
-    hdf5/<technology>/<maskset>/<lot>_<test plan>_<release>.h5
+    <technology>/<maskset>/<lot>_<test plan>_<release>[_<part>].h5
       root attrs: technology, maskset, lot, test_plan, release
       /W01                  attrs: wafer, comment ("split=HVT dose=2e13")
         /X+1Y-2             attrs: die_x, die_y
@@ -21,8 +27,14 @@ import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import sys
+
 import h5py
 import numpy as np
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "server"))
+EXAMPLES = ROOT / "examples" / "hdf5"
 
 K_B = 8.617333262e-5  # eV/K
 PHI_T = 0.0256926  # kT/q at 25 °C, V
@@ -32,15 +44,12 @@ SEED = 20261207
 # ---------------------------------------------------------------- catalogue
 
 CATALOGUE = {
-    "T28LP": {
-        "M28A": {"lots": ["K2801", "K2802", "K2803"], "full": True},
-        "M28B": {"lots": ["K2811", "K2812", "K2813"], "full": False},
-    },
-    "T40HV": {
-        "M40A": {"lots": ["H4001", "H4002", "H4003"], "full": False},
-        "M40B": {"lots": ["H4011", "H4012", "H4013"], "full": False},
-    },
+    "T28LP": {"M28A": {"lots": ["K2801", "K2802", "K2803"], "full": True}},
+    "T40HV": {"M40A": {"lots": ["H4001"], "full": False}},
 }
+# Sets written as several files (same lot, test plan and release): how they are split
+SPLIT = {("K2801", "PARAM_MOS", "r1"): "wafer", ("K2802", "TDDB_CVS", "r1"): "voltage",
+         ("K2803", "EM", "r1"): "temperature", ("K2801", "BTI", "r1"): "bias"}
 WAFERS = [1, 2, 3]
 # Process split per wafer, written in the wafer comment (REQ-DATA-012)
 WAFER_COMMENTS = {1: "split=REF", 2: "split=HVT dose=2e13", 3: "split=REF note: edge scratch"}
@@ -50,7 +59,7 @@ RELEASES = {"r1": [1, 2], "r2": [2, 3]}
 # Lot factors used by every reliability mechanism (per-lot offsets), relative to the first lot
 LOT_FACTORS = [1.0, 2.23, 0.55]
 
-GEOMETRY = json.loads((Path(__file__).resolve().parents[1] / "defaults" / "wafer_geometry.json").read_text())
+GEOMETRY = json.loads((ROOT / "server" / "paillasse" / "defaults" / "wafer_geometry.json").read_text())
 
 
 def norm_quantiles(n: int) -> np.ndarray:
@@ -120,13 +129,14 @@ def recipe_truth(p: MosParams, vd_lin: float, vd_sat: float, vdd: float, w_um: f
         "DIBL_mV_per_V": 1000 * (vt_cc.value - vt_cc_sat.value) / (vd_sat - vd_lin),
         "SS_mV_dec": 1000 * p.n * PHI_T * math.log(10),
         "Ion": float(ekv_id(vdd, vd_sat, p) - p.ileak * (1 + vd_sat)),
+        "Ioff": float(ekv_id(0.0, vd_sat, p)),  # with the leakage floor: what is measured
     }
 
 
 # ---------------------------------------------------------------- writer helpers
 
 def _ds(g: h5py.Group, name: str, data, unit: str):
-    d = g.create_dataset(name, data=np.asarray(data, dtype="f8"))
+    d = g.create_dataset(name, data=np.asarray(data, dtype="f4"), track_times=False)
     d.attrs["unit"] = unit
     return d
 
@@ -134,6 +144,38 @@ def _ds(g: h5py.Group, name: str, data, unit: str):
 def _attrs(g, **kw):
     for k, v in kw.items():
         g.attrs[k] = v
+
+
+class Parts:
+    """The file(s) of one set: a single file, or one per part when the set is split (SPLIT)."""
+
+    def __init__(self, out: Path, tech, maskset, lot, plan, release="r1", **root_attrs):
+        self.base = out / tech / maskset / f"{lot}_{plan}_{release}"
+        self.base.parent.mkdir(parents=True, exist_ok=True)
+        self.split = SPLIT.get((lot, plan, release))
+        self.attrs = dict(technology=tech, maskset=maskset, lot=lot, test_plan=plan, release=release, **root_attrs)
+        self.files: dict = {}
+
+    def file(self, part: str = "") -> h5py.File:
+        key = part if self.split else ""
+        if key not in self.files:
+            f = self.files[key] = h5py.File(f"{self.base}_{key}.h5" if key else f"{self.base}.h5", "w", libver="latest")
+            _attrs(f, **self.attrs)
+            if key:
+                _attrs(f, part=f"{self.split} {part}")
+        return self.files[key]
+
+    def wafer(self, part: str, w: int) -> h5py.Group:
+        gw = self.file(part).require_group(f"W{w:02d}")
+        _attrs(gw, wafer=w, comment=WAFER_COMMENTS.get(w, ""))
+        return gw
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        for f in self.files.values():
+            f.close()
 
 
 @dataclass
@@ -156,19 +198,32 @@ class Generator:
     # -- Parametric test plan (PARAM_MOS) -------------------------------------
     def param_file(self, tech, maskset, lot_index, lot, release, full: bool):
         rng = self.rng
-        path = self.out / tech / maskset / f"{lot}_PARAM_MOS_{release}.h5"
-        path.parent.mkdir(parents=True, exist_ok=True)
+        by_wafer = SPLIT.get((lot, "PARAM_MOS", release)) == "wafer"
+        stem = self.out / tech / maskset / f"{lot}_PARAM_MOS_{release}"
+        stem.parent.mkdir(parents=True, exist_ok=True)
         dies = die_grid(maskset)
         hv = tech == "T40HV"
-        vds = (0.1, 5.0) if hv else (0.1, 1.1)
+        vds = (0.1, 2.5, 5.0) if hv else (0.1, 0.55, 1.1)  # Id(Vg) at three drain voltages
         vdd = 5.0 if hv else 1.1
         vg = np.round(np.arange(-0.2, (5.6 if hv else 1.2) + 1e-9, 0.1 if hv else 0.025), 6)
         geoms = [(1.0, 0.5), (1.0, 0.1), (1.0, 0.06)] if not hv else [(10.0, 2.0), (10.0, 1.0), (10.0, 0.6)]
         lot_dvt = [0.0, 0.012, -0.008][lot_index]
-        with h5py.File(path, "w") as f:
-            _attrs(f, technology=tech, maskset=maskset, lot=lot, test_plan="PARAM_MOS", release=release,
-                   wafer_diameter_mm=GEOMETRY[maskset]["diameter_mm"], generator_seed=self.seed)
+        files = {}
+
+        def out_file(w):
+            key = w if by_wafer else 0
+            if key not in files:
+                path = Path(f"{stem}_W{w:02d}.h5") if by_wafer else Path(f"{stem}.h5")
+                f = files[key] = h5py.File(path, "w", libver="latest")
+                _attrs(f, technology=tech, maskset=maskset, lot=lot, test_plan="PARAM_MOS", release=release,
+                       wafer_diameter_mm=GEOMETRY[maskset]["diameter_mm"], generator_seed=self.seed)
+                if by_wafer:
+                    _attrs(f, part=f"wafer {w}")
+            return files[key]
+
+        try:
             for w in RELEASES[release]:
+                f = out_file(w)
                 comment = WAFER_COMMENTS[w]
                 split = comment.split()[0].split("=")[1]
                 gw = f.create_group(f"W{w:02d}")
@@ -229,12 +284,16 @@ class Generator:
                         _ds(g, "Ig", ig, "A")
                         if defect:
                             self.truth.bad[key] = defect
-                        t = recipe_truth(p, vds[0], vds[1], vdd, wd, ld)
+                        t = recipe_truth(p, vds[0], vds[-1], vdd, wd, ld)
+                        t["Vd_steps"] = list(vds)
                         t.update(lot=lot, wafer=w, split=split, W=wd, L=ld)
                         self.truth.devices[key] = t
                     if full:
                         self._param_extras(gd, rng, date)
-        return path
+        finally:
+            for f in files.values():
+                f.close()
+        return stem
 
     def _param_extras(self, gd, rng, date):
         """Id(Vd), C(V), Kelvin resistor and diode on each die of full masksets."""
@@ -288,14 +347,11 @@ class Generator:
                  "lot_factors": dict(zip(lots, LOT_FACTORS)), "T_C": temp, "area_cm2": area, "t_end_s": t_end,
                  "devices": {}}
         for li, lot in enumerate(lots):
-            path = self.out / tech / maskset / f"{lot}_TDDB_CVS_r1.h5"
-            with h5py.File(path, "w") as f:
-                _attrs(f, technology=tech, maskset=maskset, lot=lot, test_plan="TDDB_CVS", release="r1",
-                       wafer_diameter_mm=GEOMETRY[maskset]["diameter_mm"], generator_seed=self.seed)
-                gw = f.create_group("W01")
-                _attrs(gw, wafer=1, comment=WAFER_COMMENTS[1])
+            with Parts(self.out, tech, maskset, lot, "TDDB_CVS", wafer_diameter_mm=GEOMETRY[maskset]["diameter_mm"],
+                       generator_seed=self.seed) as parts:
                 k = 0
                 for v in voltages:
+                    gw = parts.wafer(f"{v:.1f}V", 1)
                     eta = eta_ref * math.exp(-gamma * (v - v_ref)) * LOT_FACTORS[li]
                     for j in range(n_per):
                         ix, iy = dies[k % len(dies)]
@@ -327,7 +383,7 @@ class Generator:
         truth = {"beta": beta, "eta_s": eta, "lot_factors": dict(zip(lots, LOT_FACTORS)), "J_A_cm2": j_stress, "devices": {}}
         for li, lot in enumerate(lots):
             path = self.out / tech / maskset / f"{lot}_TDDB_CCS_r1.h5"
-            with h5py.File(path, "w") as f:
+            with h5py.File(path, "w", libver="latest") as f:
                 _attrs(f, technology=tech, maskset=maskset, lot=lot, test_plan="TDDB_CCS", release="r1")
                 gw = f.create_group("W03")
                 _attrs(gw, wafer=3, comment=WAFER_COMMENTS[3])
@@ -353,7 +409,7 @@ class Generator:
         truth = {"VBD_mean": 7.05, "VBD_sigma": 0.15, "devices": {}}
         for lot in lots:
             path = self.out / tech / maskset / f"{lot}_RAMP_r1.h5"
-            with h5py.File(path, "w") as f:
+            with h5py.File(path, "w", libver="latest") as f:
                 _attrs(f, technology=tech, maskset=maskset, lot=lot, test_plan="RAMP", release="r1")
                 gw = f.create_group("W02")
                 _attrs(gw, wafer=2, comment=WAFER_COMMENTS[2])
@@ -382,14 +438,10 @@ class Generator:
         truth = {"sigma": sigma, "n": n_black, "Ea_eV": ea, "t50_ref_h": t50_ref, "j_ref": 2.0, "T_ref_C": 300.0,
                  "lot_factors": dict(zip(lots, LOT_FACTORS)), "criterion_dR_pct": 10.0, "devices": {}}
         for li, lot in enumerate(lots):
-            path = self.out / tech / maskset / f"{lot}_EM_r1.h5"
-            with h5py.File(path, "w") as f:
-                _attrs(f, technology=tech, maskset=maskset, lot=lot, test_plan="EM", release="r1")
-                gw = f.create_group("W01")
-                _attrs(gw, wafer=1, comment=WAFER_COMMENTS[1])
-                gd = gw.create_group("X+0Y+0")
-                _attrs(gd, die_x=0, die_y=0)
+            with Parts(self.out, tech, maskset, lot, "EM") as parts:
                 for (j, temp) in conds:
+                    gd = parts.wafer(f"{temp:g}C", 1).require_group("X+0Y+0")
+                    _attrs(gd, die_x=0, die_y=0)
                     af = (j / 2.0) ** -n_black * math.exp(ea / K_B * (1 / (temp + 273.15) - 1 / 573.15))
                     # stratified lognormal sample (shuffled normal quantiles): realistic scatter whose
                     # sample statistics stay close to the true model, so analyses can be checked against it
@@ -415,7 +467,7 @@ class Generator:
                  "V_ref": v_ref, "criterion_pct": 10.0, "lot_factors": dict(zip(lots, LOT_FACTORS))}
         for li, lot in enumerate(lots):
             path = self.out / tech / maskset / f"{lot}_HCI_r1.h5"
-            with h5py.File(path, "w") as f:
+            with h5py.File(path, "w", libver="latest") as f:
                 _attrs(f, technology=tech, maskset=maskset, lot=lot, test_plan="HCI", release="r1")
                 gw = f.create_group("W01")
                 _attrs(gw, wafer=1, comment=WAFER_COMMENTS[1])
@@ -440,14 +492,10 @@ class Generator:
         tr = np.logspace(-3, 3, 13)
         truth = {"A": a, "gamma_per_V": gamma, "n": n_kin, "Ea_eV": ea, "recovery_frac_per_dec": 0.06}
         for lot in lots:
-            path = self.out / tech / maskset / f"{lot}_BTI_r1.h5"
-            with h5py.File(path, "w") as f:
-                _attrs(f, technology=tech, maskset=maskset, lot=lot, test_plan="BTI", release="r1")
-                gw = f.create_group("W01")
-                _attrs(gw, wafer=1, comment=WAFER_COMMENTS[1])
-                gd = gw.create_group("X-1Y+0")
-                _attrs(gd, die_x=-1, die_y=0)
+            with Parts(self.out, tech, maskset, lot, "BTI") as parts:
                 for vg in (-1.6, -1.8, -2.0):
+                    gd = parts.wafer(f"Vg{vg:g}", 1).require_group("X-1Y+0")
+                    _attrs(gd, die_x=-1, die_y=0)
                     for temp in (125.0,):
                         for k in range(4):
                             dv = a * math.exp(gamma * abs(vg)) * ts**n_kin * math.exp(-ea / K_B * (1 / (temp + 273.15) - 1 / 398.15))
@@ -468,7 +516,7 @@ class Generator:
         truth = {"retention_Ea_eV": ea, "endurance_window_close_V_per_dec": 0.08}
         for lot in lots[:1]:
             path = self.out / tech / maskset / f"{lot}_NVM_r1.h5"
-            with h5py.File(path, "w") as f:
+            with h5py.File(path, "w", libver="latest") as f:
                 _attrs(f, technology=tech, maskset=maskset, lot=lot, test_plan="NVM", release="r1")
                 gw = f.create_group("W01")
                 _attrs(gw, wafer=1, comment=WAFER_COMMENTS[1])
@@ -498,7 +546,7 @@ class Generator:
         rng = self.rng
         path = self.out / "T28LP" / "M28A" / "EXT01_LABX_IDVG_r1.h5"
         vg = np.round(np.arange(0, 1.2 + 1e-9, 0.02), 6)
-        with h5py.File(path, "w") as f:
+        with h5py.File(path, "w", libver="latest") as f:
             _attrs(f, technology="T28LP", maskset="M28A", lot="EXT01", test_plan="LABX_IDVG", release="r1", lab="LabX")
             gw = f.create_group("W05")
             _attrs(gw, wafer=5, comment="split=REF source=LabX")
@@ -511,23 +559,10 @@ class Generator:
                 _ds(g, "VGATE", vg, "V")
                 _ds(g, "IDRAIN", ekv_id(vg, 0.05, p) * 1e3 * (1 + 0.003 * rng.standard_normal(vg.size)), "mA")
 
-    # -- Live folder: a growing TDDB file for live runs -------------------------
-    def live_seed(self):
-        live = self.out / "live"
-        live.mkdir(parents=True, exist_ok=True)
-        (live / "README.txt").write_text("Run `python -m paillasse.cli feed` to fill this folder over time (live runs).\n")
-
     def run(self) -> Truth:
         if self.out.exists():
-            for p in self.out.iterdir():
-                if p.name == "own":
-                    continue  # never delete the user's own files
-                if p.is_dir():
-                    shutil.rmtree(p)
-                else:
-                    p.unlink()
-        self.out.mkdir(parents=True, exist_ok=True)
-        (self.out / "own").mkdir(exist_ok=True)
+            shutil.rmtree(self.out)
+        self.out.mkdir(parents=True)
         for tech, masks in CATALOGUE.items():
             for maskset, info in masks.items():
                 for li, lot in enumerate(info["lots"]):
@@ -542,13 +577,69 @@ class Generator:
                     self.bti(tech, maskset, info["lots"])
                     self.nvm(tech, maskset, info["lots"])
         self.foreign()
-        self.live_seed()
         truth = {"seed": self.seed, "devices": self.truth.devices, "bad": self.truth.bad,
                  "mechanisms": self.truth.mechanisms}
         (self.out / "truth.json").write_text(json.dumps(truth, indent=1))
         return self.truth
 
 
-def generate(out_dir: Path, seed: int = SEED) -> Path:
+def generate(out_dir: Path = EXAMPLES, seed: int = SEED) -> Path:
     Generator(out_dir, seed).run()
     return Path(out_dir) / "truth.json"
+
+
+def contents(root: Path) -> dict:
+    """Everything in the HDF5 files of a folder (attributes and data), to compare two folders."""
+    out = {}
+    for p in sorted(Path(root).rglob("*.h5")):
+        items = {}
+        with h5py.File(p, "r") as f:
+            items["/"] = {k: np.asarray(v).tolist() for k, v in f.attrs.items()}
+
+            def visit(name, obj):
+                a = {k: np.asarray(v).tolist() for k, v in obj.attrs.items()}
+                items[name] = (a, obj[()].tolist()) if isinstance(obj, h5py.Dataset) else a
+
+            f.visititems(visit)
+        out[p.relative_to(root).as_posix()] = items
+    return out
+
+
+def close(a, b, rel: float = 1e-6) -> bool:
+    """Equal structures, numbers within rel (maths libraries differ in the last bits between systems)."""
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(close(a[k], b[k], rel) for k in a)
+    if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
+        return len(a) == len(b) and all(close(x, y, rel) for x, y in zip(a, b))
+    if isinstance(a, float) or isinstance(b, float):
+        try:
+            return math.isclose(float(a), float(b), rel_tol=rel, abs_tol=1e-30) or (math.isnan(a) and math.isnan(b))
+        except (TypeError, ValueError):
+            return False
+    return a == b
+
+
+def main() -> None:
+    import argparse
+    import tempfile
+
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--out", type=Path, default=EXAMPLES)
+    ap.add_argument("--check", action="store_true", help="regenerate in a temporary folder and compare with --out")
+    a = ap.parse_args()
+    if not a.check:
+        generate(a.out)
+        n = len(list(a.out.rglob("*.h5")))
+        size = sum(p.stat().st_size for p in a.out.rglob("*")) / 1e6
+        print(f"{n} files, {size:.1f} MB, in {a.out}")
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        generate(Path(tmp))
+        same = close(contents(Path(tmp)), contents(a.out)) and \
+            close(json.loads((Path(tmp) / "truth.json").read_text()), json.loads((a.out / "truth.json").read_text()))
+    print("the example files match the script" if same else "the example files differ from the script: regenerate them")
+    sys.exit(0 if same else 1)
+
+
+if __name__ == "__main__":
+    main()
