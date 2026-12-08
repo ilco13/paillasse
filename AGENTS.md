@@ -24,4 +24,7 @@
 - Data: the app reads HDF5 files only (`examples/hdf5`, read-only, and the data folder). The example files
   are committed, with their true values in `examples/hdf5/truth.json`; analysis tests compare against them.
   To change them, edit and run `scripts/make_example_data.py`, then commit the files (`--check` must pass).
+- Extraction recipes: built-in ones are code (`analysis/extract.py`); user-defined ones are data
+  (`analysis/recipes.py`: an AST-checked expression language, no eval; keep its whitelist and limits;
+  reference examples in `analysis/recipes_reference/`).
 - Dependencies are pinned (`pyproject.toml`, `requirements*.lock`, `web/package-lock.json`).

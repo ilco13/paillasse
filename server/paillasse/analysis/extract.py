@@ -271,11 +271,19 @@ def run_recipe(name: str, curve: dict, params: dict | None = None) -> Value:
     return missing(f"unknown op {op}")
 
 
-def recipe_curves(recipe: str, metas: list[dict]) -> list[str]:
+def run_any(recipe, curve: dict, params: dict | None = None) -> Value:
+    """A built-in recipe by name, or a user-defined recipe (a dict, see recipes.py)."""
+    if isinstance(recipe, str):
+        return run_recipe(recipe, curve, params)
+    from . import recipes
+    return recipes.run(recipe, curve, params)
+
+
+def recipe_curves(recipe, metas: list[dict]) -> list[str]:
     """The curves a recipe runs on, as the extraction window picks them: the recipe's
     measurement, and per device and file the lowest (lin) or highest (sat) secondary value (a
     device measured in two files, before and after a stress, keeps one curve in each)."""
-    need = RECIPES[recipe]["needs"]
+    need = (RECIPES[recipe] if isinstance(recipe, str) else recipe)["needs"]
     ms = [m for m in metas if m["attrs"].get("meas") == need["meas"]]
     sec = need.get("secondary")
     if not sec:

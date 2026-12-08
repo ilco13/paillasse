@@ -6,6 +6,8 @@ from dataclasses import dataclass
 
 from ..config import Config
 from . import company, local
+from ..analysis.extract import RECIPES
+from ..analysis.recipes import RecipeLibrary
 from ..workflows.library import FileWorkflowLibrary
 
 REGISTRY = {
@@ -29,6 +31,7 @@ class Infra:
     geometry: object
     cache: object
     workflows: object = None
+    recipes: object = None
 
 
 def build(cfg: Config, proxy_secret: str | None) -> Infra:
@@ -46,4 +49,5 @@ def build(cfg: Config, proxy_secret: str | None) -> Infra:
                   make("results_store"), make("wafer_geometry"), make("workspace_cache"))
     # one library over the FileStorage interface, whichever storage the config chose
     infra.workflows = FileWorkflowLibrary(infra.files, infra.identity)
+    infra.recipes = RecipeLibrary(infra.files, infra.identity, RECIPES)
     return infra

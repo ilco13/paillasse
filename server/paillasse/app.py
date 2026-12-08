@@ -21,6 +21,7 @@ from starlette.concurrency import run_in_threadpool
 
 from . import __version__
 from .analysis import cleaning, degradation, em, extract, nvm, stats, tddb
+from .analysis import recipes as recipes_mod
 from .config import Config
 from .infra.factory import Infra, build
 from .report import pptx_report
@@ -331,24 +332,88 @@ def create_app(cfg: Config, proxy_secret: str | None, web_dist: Path | None = No
         curves = get_curves(h, b["ids"], b.get("excluded_points", {}))
         return {"flags": await run_in_threadpool(cleaning.clean, curves), "rules": cleaning.RULES}
 
+    # ------------------------------------------------------------ recipes: built-in and user-defined
+    def recipe_list(user: str) -> dict:
+        return {k: {kk: vv for kk, vv in v.items() if not kk.startswith("_")} for k, v in infra.recipes.all(user).items()}
+
+    def resolve(user: str, name: str):
+        """A built-in recipe's name, or the user's compiled recipe of that name."""
+        if name in extract.RECIPES:
+            return name
+        r = infra.recipes.user_recipes(user).get(name)
+        if r is None:
+            raise HTTPException(400, f"unknown recipe {name}: it may be private to another user, or deleted")
+        try:
+            return recipes_mod.compile_recipe(r, extract.RECIPES)
+        except recipes_mod.RecipeError as e:
+            raise HTTPException(400, f"recipe {name}: {e}")
+
+    def recipe_call(fn, *a):
+        try:
+            return fn(*a)
+        except recipes_mod.RecipeError as e:
+            raise HTTPException(400, str(e))
+
     @app.get("/api/recipes")
-    def recipes():
-        return extract.RECIPES
+    def recipes(request: Request):
+        return recipe_list(user_of(request))
+
+    @app.get("/api/recipes/functions")
+    def recipe_functions():
+        """The functions a recipe expression may call, for the editor and the manual."""
+        return {"functions": {**recipes_mod.SIGNATURES, "attr": "attr('name', default): a numeric attribute of the curve (W, L, Vd, T...)"},
+                "names": {"x": "the sweep (x array)", "y": "the measured values (y array)", "n": "number of points",
+                          "pi": "π", "e": "e", "inf": "infinity", "nan": "not a number"},
+                "limits": {"expression": recipes_mod.MAX_EXPR, "steps": recipes_mod.MAX_STEPS}}
+
+    @app.post("/api/recipes/validate")
+    async def recipe_validate(request: Request):
+        return {"errors": recipes_mod.validate((await request.json()).get("recipe"), extract.RECIPES)}
+
+    @app.post("/api/recipes/save")
+    async def recipe_save(request: Request):
+        b = await request.json()
+        if len(json.dumps(b)) > recipes_mod.MAX_JSON + 1000:
+            raise HTTPException(413, "recipe too large")
+        return recipe_call(infra.recipes.save, b.get("folder", "user"), b.get("recipe") or {}, user_of(request))
+
+    @app.post("/api/recipes/delete")
+    async def recipe_delete(request: Request):
+        b = await request.json()
+        recipe_call(infra.recipes.delete, b.get("folder", "user"), str(b.get("name", "")), user_of(request))
+        return {"ok": True}
+
+    @app.post("/api/ws/{session}/recipes/try")
+    async def recipe_try(request: Request, session: str):
+        """Run an unsaved recipe on curves, with each step's value, for the recipe editor."""
+        h = handle(request, session)
+        b = await request.json()
+        r = recipe_call(recipes_mod.compile_recipe, b.get("recipe") or {})
+
+        def work():
+            sel = extract.recipe_curves(r, [m for i in b["ids"] if (m := h.metas_by_id().get(i))])[:200]
+            rows = [{"id": c["id"], **recipes_mod.run(r, c, None, trace=True).to_dict()}
+                    for c in get_curves(h, sel, b.get("excluded_points", {}), attrs=b.get("attrs"))]
+            vals = [x["value"] for x in rows if x["value"] is not None]
+            return {"rows": rows, "stats": stats.describe(vals)}
+
+        return await run_in_threadpool(work)
 
     @app.post("/api/ws/{session}/extract")
     async def extract_ep(request: Request, session: str):
         h = handle(request, session)
         b = await request.json()
+        recipe = resolve(user_of(request), b["recipe"])
 
         def work():
             curves = get_curves(h, b["ids"], b.get("excluded_points", {}), attrs=b.get("attrs"))
             rows = []
             for c in curves:
-                v = extract.run_recipe(b["recipe"], c, b.get("params"))
+                v = extract.run_any(recipe, c, b.get("params"))
                 rows.append({"id": c["id"], **v.to_dict()})
             vals = [r["value"] for r in rows if r["value"] is not None]
-            return {"recipe": b["recipe"], "unit": extract.RECIPES[b["recipe"]]["unit"], "rows": rows,
-                    "stats": stats.describe(vals)}
+            unit = extract.RECIPES[recipe]["unit"] if isinstance(recipe, str) else recipe.get("unit", "")
+            return {"recipe": b["recipe"], "unit": unit, "rows": rows, "stats": stats.describe(vals)}
 
         return await run_in_threadpool(work)
 
@@ -471,6 +536,7 @@ def create_app(cfg: Config, proxy_secret: str | None, web_dist: Path | None = No
         excl = b.get("excluded_points") or {}
         jed = cfg.config_json("jedec_defaults.json")
         metas = h.metas_by_id()
+        mine = infra.recipes.user_recipes(user_of(request))
 
         def rpc(method: str, a: dict):
             if method == "curves":
@@ -490,11 +556,12 @@ def create_app(cfg: Config, proxy_secret: str | None, web_dist: Path | None = No
                     raise ValueError(f"no curve {a['id']}")
                 return {k: v.tolist() for k, v in c[0]["arrays"].items()}
             if method == "extract":
-                if a["recipe"] not in extract.RECIPES:
-                    raise ValueError(f"unknown recipe {a['recipe']} (recipes: {', '.join(extract.RECIPES)})")
+                if a["recipe"] not in extract.RECIPES and a["recipe"] not in mine:
+                    raise ValueError(f"unknown recipe {a['recipe']} (recipes: {', '.join([*extract.RECIPES, *mine])})")
+                recipe = a["recipe"] if a["recipe"] in extract.RECIPES else recipes_mod.compile_recipe(mine[a["recipe"]], extract.RECIPES)
                 # among the given curves (or all), those the recipe runs on, as in an extraction window
-                sel = extract.recipe_curves(a["recipe"], [metas[i] for i in (a.get("ids") or ids) if i in metas])
-                return {c["id"]: extract.run_recipe(a["recipe"], c, a.get("params") or None).to_dict()["value"]
+                sel = extract.recipe_curves(recipe, [metas[i] for i in (a.get("ids") or ids) if i in metas])
+                return {c["id"]: extract.run_any(recipe, c, a.get("params") or None).to_dict()["value"]
                         for c in get_curves(h, sel, excl, attrs=attrs)}
             if method == "analyse":
                 kind = a["kind"]

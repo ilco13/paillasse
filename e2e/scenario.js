@@ -166,6 +166,41 @@ function assert(c, msg) { if (!c) throw new Error("assertion failed: " + msg) }
   assert(picked >= 1, "box plot point → curve")
   await p.screenshot({path: `${OUT}/2-extraction.png`})
 
+  step("6a", "recipe editor: a literature method as data, tried, saved, then extracted")
+  await p.click("[data-menu=Analysis]"); await p.click("[data-cmd='analysis.recipes']")
+  await p.waitForSelector(".recipe-editor [data-recipe=Vt_Y]")
+  assert(await p.locator(".recipe-editor [data-recipe=SS]").isDisabled(), "built-in recipes are read-only")
+  await p.click(".recipe-editor [data-recipe=Vt_Y]")
+  const setJson = async obj => {
+    await p.click(".recipe-json .cm-content"); await p.keyboard.press("Control+a")
+    await p.keyboard.insertText(JSON.stringify(obj, null, 1))
+  }
+  const vtY = await p.evaluate(() => fetch("api/recipes").then(r => r.json()).then(r => r.Vt_Y))
+  delete vtY.folder
+  await setJson({...vtY, name: "Vt_Y_mine", result: "v0 - zz"})
+  await p.click("[data-action=recipe-validate]")
+  await p.waitForFunction(() => /result: unknown name zz/.test(document.querySelector("[data-status=recipe]")?.textContent ?? ""))
+  await setJson({...vtY, name: "Vt_Y_mine"})
+  await p.click("[data-action=recipe-try]")
+  await p.waitForSelector("[data-table=recipe-steps]", {timeout: 30000})
+  const tried = await p.evaluate(() => ({steps: document.querySelectorAll("[data-table=recipe-steps] tr").length,
+    status: document.querySelector("[data-status=recipe]").textContent}))
+  assert(tried.steps === 9 && /1 values?/.test(tried.status), `tried: ${JSON.stringify(tried)}`)
+  await p.click("[data-action=recipe-save]")
+  await p.waitForSelector(".recipe-editor [data-recipe=Vt_Y_mine]")
+  await p.click("[data-action=recipe-extract]")
+  await p.waitForFunction(() => {
+    const v = [...window.__paillasseData.data.extracted.values()].filter(r => r.Vt_Y_mine !== undefined)
+    return v.length > 50
+  }, null, {timeout: 60000})
+  const medians = await p.evaluate(() => {
+    const m = k => { const v = [...window.__paillasseData.data.extracted.values()].map(r => r[k]).filter(x => x !== undefined).sort((a, b) => a - b); return v[v.length >> 1] }
+    return {y: m("Vt_Y_mine"), gm: m("Vt_maxgm")}
+  })
+  assert(Math.abs(medians.y - medians.gm) < 0.1, `Vt_Y and Vt_maxgm agree within 0.1 V: ${JSON.stringify(medians)}`)
+  console.log(`   recipe Vt_Y_mine: median ${medians.y.toFixed(3)} V (Vt_maxgm ${medians.gm.toFixed(3)} V)`)
+  for (const w of Object.values((await doc()).windows).filter(w => w.recipe === "Vt_Y_mine")) await p.evaluate(id => window.__paillasse.dispatch("window.close", {id}), w.id)
+
   step("6b", "graphs: Id–Vg at three drain voltages, C(V) at two frequencies, box plot by split, wafer maps, distribution")
   const openWin = a => p.evaluate(a => window.__paillasse.exec("window.new", a), a)
   const drawn = async id => {

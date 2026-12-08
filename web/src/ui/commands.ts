@@ -22,6 +22,7 @@ import type {DbLevel} from "../store.ts"
 import {findAnalyses, workspaceDialog, wsMetaSet, type OpenFn} from "./workspaces.ts"
 import {ExtractionView} from "./extraction.ts"
 import {preferencesDialog, savePref} from "./preferences.ts"
+import {recipeEditor} from "./recipes.ts"
 import {composeSvg, copyPicture, svgToPng} from "./picture.ts"
 import {prefs} from "../prefs.ts"
 
@@ -101,6 +102,7 @@ export function registerUiCommands(openWs: OpenFn, closeWs: () => Promise<void>,
       openWindow(newExtractionWin(r, sel))
     }})
   }
+  C({name: "analysis.recipes", label: "Recipe editor (new extraction methods)…", menu: "Analysis", run: () => recipeEditor()})
   C({name: "analysis.tddb", label: "TDDB — constant voltage (CVS)", menu: "Analysis", enabled: canEdit, run: () => openWindow(newTddbWin(browser.text))})
   C({name: "analysis.tddb_ccs", label: "TDDB — constant current (CCS, Qbd)", menu: "Analysis", enabled: canEdit,
     run: () => openWindow({...newTddbWin(browser.text || "meas=V(t)"), title: "TDDB analysis (CCS)"})})

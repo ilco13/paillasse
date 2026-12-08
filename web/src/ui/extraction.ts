@@ -133,7 +133,8 @@ export class ExtractionView implements WinView {
   private renderBar(w: ExtractionWin) {
     this.bar.innerHTML = ""
     const sel = h("select", {"aria-label": "recipe", onchange: (e: Event) => store.dispatch("window.set", {id: w.id, patch: {recipe: (e.target as HTMLSelectElement).value, title: `Extraction ${(e.target as HTMLSelectElement).value}`}})},
-      ...Object.entries(RECIPES).map(([k, r]) => h("option", {value: k, selected: k === w.recipe}, `${k} — ${r.label}`))) as HTMLSelectElement
+      ...Object.entries(RECIPES).map(([k, r]) => h("option", {value: k, selected: k === w.recipe}, `${k} — ${r.label}${r.folder && r.folder !== "builtin" ? ` (${r.folder === "user" ? "mine" : r.folder})` : ""}`)),
+      ...(RECIPES[w.recipe] ? [] : [h("option", {value: w.recipe, selected: true}, `${w.recipe} — not available to you (another user's recipe, or deleted)`)])) as HTMLSelectElement
     const box = h("input", {type: "checkbox", checked: w.show.box, onchange: (e: Event) => store.dispatch("window.set", {id: w.id, patch: {show: {...w.show, box: (e.target as HTMLInputElement).checked}}})})
     const cdf = h("input", {type: "checkbox", checked: w.show.cdf, onchange: (e: Event) => store.dispatch("window.set", {id: w.id, patch: {show: {...w.show, cdf: (e.target as HTMLInputElement).checked}}})})
     this.bar.append(h("b", {}, "Recipe"), sel, h("label", {}, box, " box plot"), h("label", {}, cdf, " distribution"),

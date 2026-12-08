@@ -24,6 +24,7 @@ number the mockup's own requirements, so every test can say what it checks.
 | MK-CLN-01 | Cleaning rules flag defective curves; nothing excluded until confirmed | `tests/test_cleaning.py`, e2e step 5 |
 | MK-EXT-01 | Vt (max gm, constant current), SS, Ion recover the true values within tolerance | `tests/test_extraction.py` |
 | MK-EXT-02 | Linked table, curve and box plot | e2e step 6 |
+| MK-EXT-03 | User-defined recipes (new extraction methods as data): JSON steps of safe vectorised expressions (no Python reachable), validated step by step, tried on curves with each step's value, saved privately or (administrators) shared; used by extraction windows, workflows and scripts; reference literature recipes (Y-function, d²Id/dVg²) track the true Vt | `tests/test_recipes.py`, `tests/test_api.py::test_user_recipes_api`, e2e step 6a |
 | MK-TDDB-01 | TDDB CVS: Weibull common β, per-lot offsets, acceleration models side by side, true values recovered | `tests/test_tddb.py` |
 | MK-TDDB-02 | JEDEC checks with clause numbers, marked provisional until milestone 0b | `tests/test_tddb.py`, e2e step 7 |
 | MK-TDDB-03 | TDDB CCS (time and charge to breakdown Qbd) and voltage ramps (VBD); modes never mixed | `tests/test_tddb.py`, `tests/test_reliability.py` |

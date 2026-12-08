@@ -119,3 +119,41 @@ def test_preferences_saved_as_json_per_user(client, cfg):
     assert client.post("/api/preferences", content=b"x" * 70_000, headers={**H, "Content-Type": "application/json"}).status_code == 413
     f.write_text("{broken", "utf-8")  # a damaged file gives the defaults, never an error
     assert client.get("/api/preferences", headers=H).json() == {}
+
+
+def test_user_recipes_api(client):
+    """Save a recipe, try it on curves, extract with it, run it from a script; private to its author."""
+    from test_recipes import ELR
+    hb = {**H, "X-Remote-User": "bob"}
+    lst = client.get("/api/recipes", headers=H).json()
+    assert lst["SS"]["folder"] == "builtin" and lst["Vt_Y"]["folder"] == "reference"
+    assert "d" in client.get("/api/recipes/functions", headers=H).json()["functions"]
+    errs = client.post("/api/recipes/validate", json={"recipe": {**ELR, "result": "x["}}, headers=H).json()["errors"]
+    assert errs and "result: syntax error" in errs[0]
+    assert client.post("/api/recipes/save", json={"recipe": {**ELR, "result": "zz"}}, headers=H).status_code == 400
+    assert client.post("/api/recipes/save", json={"folder": "shared", "recipe": ELR}, headers=H).status_code == 400
+    assert client.post("/api/recipes/save", json={"recipe": ELR}, headers=H).json() == {"folder": "user", "name": "Vt_elr"}
+    assert client.get("/api/recipes", headers=H).json()["Vt_elr"]["author"] == "alice"
+    assert "Vt_elr" not in client.get("/api/recipes", headers=hb).json()
+
+    client.post("/api/workspaces", json={"name": "rcp"}, headers=H)
+    s = client.post("/api/workspaces/open", json={"name": "rcp"}, headers=H).json()["session"]
+    r = client.post(f"/api/ws/{s}/load", json={"technology": "T28LP", "maskset": "M28A", "wafers": [{"lot": "K2801", "wafer": "1"}],
+                                               "test_plans": [{"name": "PARAM_MOS", "releases": "latest"}]}, headers=H).json()
+    ids = [c["id"] for c in r["curves"]]
+    t = client.post(f"/api/ws/{s}/recipes/try", json={"recipe": ELR, "ids": ids}, headers=H).json()
+    assert t["rows"] and all(x["value"] is not None for x in t["rows"]), [x["reason"] for x in t["rows"]][:5]
+    assert t["rows"][0]["method"]["steps"][2]["name"] == "k"
+    assert 0.2 < t["stats"]["median"] < 0.5
+    ids_vg = [c["id"] for c in r["curves"] if c["attrs"]["meas"] == "Id(Vg)"][:10]
+    e = client.post(f"/api/ws/{s}/extract", json={"recipe": "Vt_elr", "ids": ids_vg}, headers=H).json()
+    assert e["unit"] == "V" and len(e["rows"]) == 10
+    y = client.post(f"/api/ws/{s}/extract", json={"recipe": "Vt_Y", "ids": ids_vg}, headers=H).json()
+    lin = {c["id"] for c in r["curves"] if c["attrs"].get("Vd") == 0.1}
+    assert all(x["value"] is not None for x in y["rows"] if x["id"] in lin)
+    # on a saturation curve the gm peak is at the end of the sweep: the fit window is empty, and the reason says so
+    assert all("fewer than 2 points" in x["reason"] for x in y["rows"] if x["value"] is None)
+    out = client.post(f"/api/ws/{s}/script", json={"code": "paillasse.result(len(paillasse.extract('Vt_elr')))", "ids": ids}, headers=H).json()
+    assert out.get("result") == len(t["rows"]), out
+    client.post("/api/recipes/delete", json={"name": "Vt_elr"}, headers=H)
+    assert client.post(f"/api/ws/{s}/extract", json={"recipe": "Vt_elr", "ids": ids_vg}, headers=H).status_code == 400

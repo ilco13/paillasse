@@ -8,6 +8,8 @@ Open one from **Analysis › Extract …**; change the recipe and the selection 
 
 {{recipes}}
 
+To add a method from the literature, write it as a recipe in **Analysis › Recipe editor**: see [Recipes: new extraction methods](recipes).
+
 A recipe can name the sub-curve it needs: Vt is taken on the linear-region curve (the lowest Vd), Ion and Ioff on the saturation curve (the highest Vd); the curves at the other drain voltages are left for graphs (for example Id–Vg coloured by `Vd`). With two releases, each release gets its own value, and a device measured in two files (before and after a bake, see [HTS / stress voiding](hts)) gets one value per file. `Cmax` is the largest |C| of a C(V) curve at its lowest frequency; `R` the slope of V against I (resistors, via chains).
 
 ## The window
