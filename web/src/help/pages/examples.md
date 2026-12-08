@@ -8,12 +8,13 @@ Paillasse ships with **example HDF5 files** (in `examples/hdf5`, shown as **Exam
 |---|---|---|
 | `T28LP/M28A` | `K2801…K2803_PARAM_MOS_r1/r2` | per die (29 dies, 3 wafers per lot): Id–Vg at Vd = 0.1, 0.55 and 1.1 V for W/L = 1/0.5, 1/0.1, 1/0.06 µm and a matched pair; Id–Vd at three Vg; C(V) at 10 and 100 kHz; Kelvin resistor; diode |
 | `T28LP/M28A` | `…_TDDB_CVS`, `…_TDDB_CCS`, `…_RAMP` | gate-oxide breakdown: I(t) at 3.6, 3.8, 4.0 V; V(t) under constant current; voltage ramps |
+| `T28LP/M28A` | `…_TDDB_CVS_TA_r1_25C`, `_105C`, `_150C` | gate-oxide breakdown at 3 temperatures × 3 areas × 3 voltages, 3 lots (1215 capacitors, one file per lot and oven temperature) |
 | `T28LP/M28A` | `…_EM`, `…_HCI`, `…_BTI`, `K2801_NVM` | R(t) electromigration at three (j, T) conditions; Idsat drift under hot-carrier stress; NBTI ΔVt with recovery; NVM endurance and retention bakes |
 | `T28LP/M28A` | `EXT01_LABX_IDVG` | a "foreign lab" file: other dataset names (VGATE, IDRAIN in mA) |
 | `T40HV/M40A` | `H4001_PARAM_MOS_r1/r2` | a second technology (5 V devices) |
 | `T28LP/M28A` | `K2804_HTS_t0`, `K2804_HTS_t168h_W01/_W02/_retest` | HTS / stress voiding: the same NMOS, MOS capacitors and via chains before and after a 250 °C bake (see [HTS / stress voiding](hts)) |
 
-Some sets are **spread over several files**, as test benches often write them: `K2801_PARAM_MOS_r1` (one file per wafer), `K2802_TDDB_CVS` (one per stress voltage), `K2803_EM` (one per temperature), `K2801_BTI` (one per gate bias). Load the parts together; analyses then give the same result as with a single file.
+Some sets are **spread over several files**, as test benches often write them: `K2801_PARAM_MOS_r1` (one file per wafer), `K2802_TDDB_CVS` (one per stress voltage), `K2803_EM` (one per temperature), `K2801_BTI` (one per gate bias), `…_TDDB_CVS_TA` (one per oven temperature). Load the parts together; analyses then give the same result as with a single file.
 
 Process splits are in the wafer comments: wafer 1 `split=REF`, wafer 2 `split=HVT` (Vt + 40 mV), wafer 3 `split=REF`. Vt has a radial bowl across the wafer (+4 mV × r² / 9 dies²) and Pelgrom mismatch (A_vt = 3 mV·µm). Lot factors (time scale) are 1.0, 2.23 and 0.55 for K2801, K2802 and K2803 in every mechanism.
 
@@ -37,6 +38,8 @@ Test plan `PARAM_MOS`. Select the Id–Vg curves and run [Analysis › Extract p
 ## TDDB {#tddb}
 
 Test plan `TDDB_CVS`. [Analysis › TDDB — constant voltage](tddb). True values: β = 2.0, γ = 7.0 /V, η = 500 s at 3.8 V, area 1e-5 cm², 125 °C. The CCS demo (J = 0.05 A/cm², η = 800 s) and the ramp demo (VBD mean 7.05 V, σ 0.15 V) use the test plans `TDDB_CCS` and `RAMP`.
+
+Test plan `TDDB_CVS_TA` (wafer 2 of K2801, K2802, K2803): every combination of 25, 105 and 150 °C, 1e-5, 1e-4 and 1e-3 cm² and 3.6, 3.8 and 4.0 V, 15 capacitors each. Select `test_plan=TDDB_CVS_TA` and open [Analysis › TDDB — constant voltage](tddb): Ea and the area scaling are fitted with β, γ and the lot offsets. True values: β = 2.0, γ = 7.0 /V, **Ea = 0.6 eV**, η = 500 s at 3.8 V, 105 °C and 1e-4 cm² (Poisson area scaling), lot factors 1, 2.23 and 0.55. About 1 % of the capacitors are broken before the first point (initial), 3 % blow open after breaking down (jump then fuse), and the slow ones at 25 °C are censored at 2e5 s.
 
 ## Electromigration {#em}
 

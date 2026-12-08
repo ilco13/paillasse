@@ -49,7 +49,8 @@ CATALOGUE = {
 }
 # Sets written as several files (same lot, test plan and release): how they are split
 SPLIT = {("K2801", "PARAM_MOS", "r1"): "wafer", ("K2802", "TDDB_CVS", "r1"): "voltage",
-         ("K2803", "EM", "r1"): "temperature", ("K2801", "BTI", "r1"): "bias"}
+         ("K2803", "EM", "r1"): "temperature", ("K2801", "BTI", "r1"): "bias",
+         **{(lot, "TDDB_CVS_TA", "r1"): "temperature" for lot in ("K2801", "K2802", "K2803")}}
 WAFERS = [1, 2, 3]
 # Process split per wafer, written in the wafer comment (REQ-DATA-012)
 WAFER_COMMENTS = {1: "split=REF", 2: "split=HVT dose=2e13", 3: "split=REF note: edge scratch"}
@@ -376,6 +377,68 @@ class Generator:
                             "censored": idx is None, "V": v, "lot": lot}
         self.truth.mechanisms["TDDB_CVS"] = truth
 
+    # -- TDDB CVS at several temperatures and areas (full factorial) ------------
+    def tddb_cvs_ta(self, tech, maskset, lots):
+        """TDDB_CVS_TA: 3 lots × 3 temperatures × 3 areas × 3 voltages, 15 capacitors per cell, one
+        file per lot and oven temperature. Weibull with a common beta, exponential voltage
+        acceleration, Arrhenius temperature acceleration and Poisson area scaling:
+            eta = eta_ref · exp(-gamma (V - V_ref)) · exp(Ea/k (1/T - 1/T_ref)) · (A/A_ref)^(-1/beta) · lot factor
+        A few capacitors are broken before the first point (initial failures) and a few blow open
+        after breaking down (the current jumps, then drops: a fuse)."""
+        rng = np.random.default_rng(self.seed + 2027)  # its own stream: the other files do not change
+        beta, gamma, ea, eta_ref, v_ref, t_ref, a_ref = 2.0, 7.0, 0.6, 500.0, 3.8, 105.0, 1e-4
+        voltages, temps, areas, n_per = (3.6, 3.8, 4.0), (25.0, 105.0, 150.0), (1e-5, 1e-4, 1e-3), 15
+        t_end = {25.0: 2e5, 105.0: 5e4, 150.0: 1e4}
+        p_initial, p_fuse = 0.01, 0.03
+        dies = die_grid(maskset)
+        truth = {"model": "Weibull, exponential V acceleration, Arrhenius T acceleration, Poisson area scaling, per-lot offsets",
+                 "beta": beta, "gamma_per_V": gamma, "Ea_eV": ea, "eta_ref_s": eta_ref, "V_ref": v_ref, "T_ref_C": t_ref,
+                 "area_ref_cm2": a_ref, "lot_factors": dict(zip(lots, LOT_FACTORS)), "voltages": list(voltages),
+                 "temperatures_C": list(temps), "areas_cm2": list(areas), "t_end_s": {f"{k:g}": v for k, v in t_end.items()},
+                 "devices": {}}
+        for li, lot in enumerate(lots):
+            with Parts(self.out, tech, maskset, lot, "TDDB_CVS_TA", wafer_diameter_mm=GEOMETRY[maskset]["diameter_mm"],
+                       generator_seed=self.seed) as parts:
+                for temp in temps:
+                    t = np.logspace(-1, math.log10(t_end[temp]), 160)
+                    gw = parts.wafer(f"{temp:g}C", 2)
+                    k = 0
+                    for area in areas:
+                        for v in voltages:
+                            eta = (eta_ref * math.exp(-gamma * (v - v_ref)) * math.exp(ea / K_B * (1 / (temp + 273.15) - 1 / (t_ref + 273.15)))
+                                   * (area / a_ref) ** (-1 / beta) * LOT_FACTORS[li])
+                            for j in range(n_per):
+                                ix, iy = dies[k % len(dies)]
+                                k += 1
+                                gd = gw.require_group(f"X{ix:+d}Y{iy:+d}")
+                                _attrs(gd, die_x=ix, die_y=iy)
+                                u = rng.random()
+                                initial = u < p_initial
+                                tbd = 0.0 if initial else eta * (-math.log(1 - rng.random())) ** (1 / beta)
+                                fuse = (not initial) and rng.random() < p_fuse
+                                i0 = 1e-9 * (area / a_ref) * math.exp(3 * (v - v_ref)) * math.exp(0.02 * (temp - t_ref))
+                                i = i0 * (1 + 0.15 * (t / eta) ** 0.3) * (1 + 0.02 * rng.standard_normal(t.size))
+                                bd = t >= tbd
+                                i = np.where(bd, 1e-3 * (1 + 0.001 * rng.standard_normal(t.size)), i)
+                                t_fuse = None
+                                if fuse and bd.any():
+                                    first = int(np.argmax(bd))
+                                    if first + 6 < t.size:  # blows open a few points after the breakdown
+                                        t_fuse = float(t[first + 5])
+                                        i = np.where(t >= t_fuse, 1e-11 * (1 + 0.05 * rng.standard_normal(t.size)), i)
+                                name = f"CAP_T{temp:g}_A{area:.0e}_V{v:.1f}_{j:02d}"
+                                g = gd.create_group(name)
+                                _attrs(g, meas="I(t)", device=name, type="GOX", V_stress=v, T=temp, area_cm2=area,
+                                       compliance_A=1e-3, stress="CVS", date="2026-11-16")
+                                _ds(g, "t", t, "s")
+                                _ds(g, "I", i, "A")
+                                idx = int(np.argmax(bd)) if bd.any() else None
+                                status = "initial" if initial else "censored" if idx is None else "jump then drop" if t_fuse else "jump"
+                                truth["devices"][f"{lot}/W02/X{ix:+d}Y{iy:+d}/{name}"] = {
+                                    "tbd_true": tbd, "t_event": float(t[idx]) if idx is not None else None, "status": status,
+                                    "t_fuse": t_fuse, "censored": idx is None, "V": v, "T": temp, "area": area, "lot": lot}
+        self.truth.mechanisms["TDDB_CVS_TA"] = truth
+
     # -- TDDB CCS (V(t) under constant current) --------------------------------
     def tddb_ccs(self, tech, maskset, lots):
         rng = self.rng
@@ -571,6 +634,7 @@ class Generator:
                         self.param_file(tech, maskset, li, lot, rel, info["full"])
                 if info["full"]:
                     self.tddb_cvs(tech, maskset, info["lots"])
+                    self.tddb_cvs_ta(tech, maskset, info["lots"])
                     self.tddb_ccs(tech, maskset, info["lots"])
                     self.ramps(tech, maskset, info["lots"])
                     self.em(tech, maskset, info["lots"])

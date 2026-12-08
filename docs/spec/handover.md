@@ -141,7 +141,7 @@ the generator, the tests tell you which numbers moved.
 | Extraction: built-ins, Value at / x at, Event / breakdown with statuses (`extraction.md`) | `ui/extraction.ts` | `analysis/extract.py`, `interp.py`, `recipes.py` (`Interp`, `Event`) | `test_extraction.py`, `test_extract_menus.py`, `test_interp_rules.py`, e2e 6, 7a |
 | User recipes (`recipes.md`) | `ui/recipes.ts` | `analysis/recipes.py` | `test_recipes.py`, e2e 6a |
 | Edit database: rules and manual values per level (`database.md`) | `ui/database.ts`, `data.ts` (`effAttrs`) | — | e2e 7b |
-| TDDB: CVS/CCS/ramps, per-lot offsets, statuses (initial, censored, jump, fuse), JEDEC (`tddb.md`, `jedec.md`) | `ui/tddb.ts` | `analysis/tddb.py`, `stats.py`, `jedec.py` | `test_tddb.py`, `test_reliability.py`, e2e 7 |
+| TDDB: CVS/CCS/ramps, per-lot offsets, statuses (initial, censored, jump, fuse), temperatures (Arrhenius Ea) and areas (Poisson, per device), JEDEC (`tddb.md`, `jedec.md`) | `ui/tddb.ts` | `analysis/tddb.py`, `stats.py` (`LifeData.temp`/`zo`, `ls_nll(zo=…)`), `jedec.py` | `test_tddb.py`, `test_reliability.py`, e2e 7, 10 |
 | EM, HCI/BTI degradation, NVM (`em.md`, `degradation.md`, `nvm.md`) | `ui/reliability.ts` | `analysis/em.py`, `degradation.py`, `nvm.py` | `test_reliability.py`, e2e 7c |
 | Workflows, script console, HTS / stress voiding (`workflows.md`, `script-console.md`, `hts.md`) | `ui/workflows.ts`, `wfconfig.ts`, `code.ts`, `workflows/engine.ts` | `workflows/*` | `test_workflows.py`, `test_hts_workflow.py`, e2e 7d–7e |
 | Report: PowerPoint, graphs to PowerPoint, SVG/PNG/clipboard, Excel data (`report.md`) | `ui/commands.ts`, `ui/picture.ts`, `xlsx.ts`, `graphTables` | `report/pptx_report.py` | `xlsx.test.ts`, `build.test.ts`, e2e 7f–7g, 8 |
