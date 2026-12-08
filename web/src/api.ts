@@ -109,6 +109,7 @@ export class Sync {
     this.seq = serverSeq
     this.acked = serverSeq
     this.queue = []
+    this.sent.clear()  // another workspace (or the same, reopened): its state is sent whole
     const k = this.storeKey()
     if (!k) return
     const raw = localStorage.getItem(k)
@@ -153,11 +154,39 @@ export class Sync {
     if (!this.connected) { this.report(); return }
     this.stateDirty = false
     const history = this.deps.history?.delta() ?? null
-    const m: any = {type: "sync", session, seq: this.seq, commands: this.queue, state: this.deps.state()}
+    const m: any = {type: "sync", session, seq: this.seq, commands: this.queue}
     if (history) m.history = history
-    if (!this.send(m)) { if (history) this.deps.history?.unsaved(); this.stateDirty = true; return }
+    // only the parts of the state that changed since the last sync (the document is replaced, never
+    // mutated, on every change: an unchanged part is the same object), each serialised once
+    const parts: string[] = []
+    const sentNow: [string, {ref: unknown; json: string}][] = []
+    for (const [k, v] of Object.entries(this.deps.state() as Record<string, unknown>)) {
+      const last = this.sent.get(k)
+      if (last && last.ref === v) continue
+      const json = JSON.stringify(v)
+      if (last && last.json === json) { last.ref = v; continue }
+      parts.push(`${JSON.stringify(k)}:${json}`)
+      sentNow.push([k, {ref: v, json}])
+    }
+    const raw = JSON.stringify(m)
+    const msg = parts.length ? `${raw.slice(0, -1)},"state":{${parts.join(",")}}}` : raw
+    if (!this.sendRaw(msg)) { if (history) this.deps.history?.unsaved(); this.stateDirty = true; return }
+    for (const [k, v] of sentNow) this.sent.set(k, v)
+    this.stateBytes += msg.length
     this.inflight.push({history})
     this.report()
+  }
+
+  /** State parts as last sent; cleared when a sync may be lost, so the next one sends everything. */
+  private sent = new Map<string, {ref: unknown; json: string}>()
+  /** Bytes of sync messages sent (for tests and the status bar's tooltip). */
+  stateBytes = 0
+  resendState() { this.sent.clear(); this.stateDirty = true }
+
+  private sendRaw(msg: string): boolean {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false
+    this.ws.send(msg)
+    return true
   }
 
   private report(msg?: string) {
@@ -177,6 +206,7 @@ export class Sync {
   private lost() {
     if (this.inflight.some(f => f.history)) this.deps.history?.unsaved()
     this.inflight = []
+    this.sent.clear()
   }
 
   private connect() {
@@ -196,7 +226,7 @@ export class Sync {
       if (m.type === "ack") {
         const f = this.inflight.shift()
         if (f?.history) this.deps.history?.saved(f.history, m.history !== false)
-        if (m.history === false) { this.stateDirty = true; this.schedule(10) }
+        if (m.history === false) { this.resendState(); this.schedule(10) }
         this.acked = m.seq
         this.queue = this.queue.filter(c => c.seq > m.seq)
         this.persist()
@@ -208,7 +238,7 @@ export class Sync {
       } else if (m.type === "error" && m.code === "no-session") {
         this.lost()
         this.deps.onState("offline", this.queue.length, "server restarted: reopening the workspace")
-        try { await this.deps.reopen(); this.stateDirty = true; this.schedule(10) } catch (e) { this.report(String(e)) }
+        try { await this.deps.reopen(); this.resendState(); this.schedule(10) } catch (e) { this.report(String(e)) }
       } else if (m.type === "error" && m.code === "readonly") {
         this.inflight = []
         this.readonly = true

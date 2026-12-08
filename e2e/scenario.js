@@ -16,6 +16,8 @@ function assert(c, msg) { if (!c) throw new Error("assertion failed: " + msg) }
   const errors = []
   p.on("console", m => { if (m.type() === "error") errors.push(m.text()) })
   p.on("pageerror", e => errors.push("pageerror: " + e.message))
+  const syncFrames = []
+  p.on("websocket", ws => ws.on("framesent", f => { if (typeof f.payload === "string" && f.payload.startsWith('{"type":"sync"')) syncFrames.push(f.payload) }))
   await p.addInitScript(() => document.addEventListener("securitypolicyviolation", e => console.error(`CSP violation ${e.violatedDirective} ${e.sourceFile}:${e.lineNumber}`)))
   const doc = () => p.evaluate(() => window.__paillasse.doc)
   const idle = () => p.waitForFunction(() => !document.querySelector("#overlay .dialog"))
@@ -235,6 +237,21 @@ function assert(c, msg) { if (!c) throw new Error("assertion failed: " + msg) }
   await p.screenshot({path: `${OUT}/2f-cdf.png`})
   for (const w of Object.values((await doc()).windows).filter(w => ["Id–Vg by Vd", "C(V)", "Vt by split", "Vt wafer maps", "Vt distribution"].includes(w.title)))
     await p.evaluate(id => window.__paillasse.dispatch("window.close", {id}), w.id)
+
+  // sync: only the parts of the state that changed are sent (no change: no state at all)
+  await p.waitForTimeout(1500)
+  let n0 = syncFrames.length
+  await p.evaluate(() => window.__paillasse.exec("workspace.save"))
+  await p.waitForTimeout(800)
+  const quiet = syncFrames.slice(n0).map(f => JSON.parse(f))
+  assert(quiet.every(m => !m.state || !("doc" in m.state)), `an unchanged document is not sent again: ${quiet.map(m => Object.keys(m.state ?? {})).join(";")}`)
+  n0 = syncFrames.length
+  await p.evaluate(() => window.__paillasse.dispatch("selection.save", {name: "e2e_sync", filter: "lot=K2801"}))
+  await p.waitForTimeout(1200)
+  const changed = syncFrames.slice(n0).map(f => JSON.parse(f))
+  assert(changed.some(m => m.state?.doc?.selections?.e2e_sync !== undefined), "a change sends the document")
+  await p.evaluate(() => window.__paillasse.dispatch("selection.remove", {name: "e2e_sync"}))
+  console.log(`   sync: ${quiet.length} frame(s) after a save without change (no document), ${changed.length} after a change (${changed.filter(m => m.state?.doc).length} with the document)`)
 
   step(7, "TDDB in CVS with per-lot offsets and JEDEC checks")
   await search("meas=I(t)")

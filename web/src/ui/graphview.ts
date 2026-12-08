@@ -152,7 +152,7 @@ export class GraphView implements WinView {
     const curves = new Set<string>()
     const points = new Map<string, Set<number>>()
     for (const i of indices) {
-      const p = pk[i]
+      const p = pk.at(i)
       if (!p) continue
       // a drawn point also stands for the points merged into it by display decimation
       for (const q of p.more ? [p, ...p.more] : [p]) for (const c of q.curve.split(",")) {

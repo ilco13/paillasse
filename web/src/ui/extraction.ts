@@ -3,7 +3,7 @@
 // cumulative distribution of the values. All linked, in every direction.
 
 import {Plot, type Scene, type Glyph} from "../graphs/adapter.ts"
-import {buildBox, buildCdf, quantiles, sceneKey} from "../graphs/build.ts"
+import {buildBox, buildCdf, quantiles, sceneKey, type PickList} from "../graphs/build.ts"
 import {attr, attrOverrides, bump, curveArrays, curveLabel, data, ensureArrays, filterIds, fmt, selection, setSelection, visibleIds} from "../data.ts"
 import {store, newId, type ExtractionWin, type GraphWin} from "../store.ts"
 import {api} from "../api.ts"
@@ -211,8 +211,8 @@ export class ExtractionView implements WinView {
     return g
   }
 
-  boxPick = new Map<string, {curve: string; point: number}[]>()
-  cdfPick = new Map<string, {curve: string; point: number}[]>()
+  boxPick = new Map<string, PickList>()
+  cdfPick = new Map<string, PickList>()
 
   private async renderDist(w: ExtractionWin) {
     if (w.show.box) {
@@ -231,7 +231,7 @@ export class ExtractionView implements WinView {
     const pk = (kind === "box" ? this.boxPick : this.cdfPick).get(`0|${glyph}`)
     if (!pk) return
     const ids = new Set<string>()
-    for (const i of idx) for (const c of (pk[i]?.curve ?? "").split(",")) if (c) ids.add(c)
+    for (const i of idx) for (const c of (pk.at(i)?.curve ?? "").split(",")) if (c) ids.add(c)
     setSelection(ids, null, this.id + kind, op)
   }
 

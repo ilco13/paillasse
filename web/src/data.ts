@@ -140,12 +140,19 @@ export async function ensureArrays(ids: string[]) {
 }
 
 /** Arrays of a curve with its excluded points removed (or kept, for grey display). */
+// 0, 1, 2 ... n-1, shared (read-only) between calls
+let ident = new Int32Array(0)
+function identity(n: number): Int32Array {
+  if (ident.length < n) { ident = new Int32Array(Math.max(n, 2 * ident.length)); for (let i = 0; i < ident.length; i++) ident[i] = i }
+  return ident.subarray(0, n)
+}
+
 export function curveArrays(id: string, doc: Doc = store.doc, withExcludedPoints = false): {arrays: Record<string, Float64Array>; index: Int32Array} | null {
   const a = data.arrays.get(id)
   if (!a) return null
   const ex = doc.excludedPoints[id]
   const n = a[data.metas.get(id)!.x]?.length ?? 0
-  if (!ex || !ex.length || withExcludedPoints) return {arrays: a, index: Int32Array.from({length: n}, (_, i) => i)}
+  if (!ex || !ex.length || withExcludedPoints) return {arrays: a, index: identity(n)}
   const drop = new Set(ex)
   const keep: number[] = []
   for (let i = 0; i < n; i++) if (!drop.has(i)) keep.push(i)

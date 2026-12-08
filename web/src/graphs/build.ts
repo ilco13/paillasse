@@ -19,6 +19,62 @@ export {aggregate}
 /** A drawn point and, when display decimation merged others into it, the points it stands for. */
 export interface PickPoint { curve: string; point: number; more?: {curve: string; point: number}[] }
 
+/** Index -> curve/point of a glyph's points: an array, or built on demand (PickTable). */
+export interface PickList { readonly length: number; at(i: number): PickPoint | undefined }
+
+/** One graph unit (a curve, or the points of curves merged by Unit fields), in typed arrays:
+ * per point its x, y, y2, the curve (index into ids) and the point's index in that curve. */
+interface Unit { key: string; ids: string[]; x: Float64Array; y: Float64Array; y2: Float64Array; pc: Int32Array; pp: Int32Array; excluded: boolean }
+
+/** The drawn points of a scatter: built as typed arrays, a PickPoint made only when asked. */
+class PickTable implements PickList {
+  units: Unit[] = []
+  private unit: Int32Array; private i: Int32Array; private next: Int32Array; private n = 0
+  constructor(size: number) { this.unit = new Int32Array(size); this.i = new Int32Array(size); this.next = new Int32Array(size) }
+  get length() { return this.n }
+  /** per drawn point: its unit, its index there and the index of the next drawn point (decimation) */
+  add(ui: number, i: number, next: number) { this.unit[this.n] = ui; this.i[this.n] = i; this.next[this.n++] = next }
+  private pt(u: Unit, i: number): PickPoint { return {curve: u.ids[u.pc[i]], point: u.pp[i]} }
+  at(j: number): PickPoint | undefined {
+    if (j < 0 || j >= this.n) return undefined
+    const u = this.units[this.unit[j]], i = this.i[j], nx = this.next[j]
+    const p = this.pt(u, i)
+    if (nx > i + 1) { p.more = []; for (let k = i + 1; k < nx; k++) p.more.push(this.pt(u, k)) }
+    return p
+  }
+}
+
+/** A curve's points on the graph's axes (finite, positive on log axes), with their indices. */
+interface Seg { x: Float64Array; y: Float64Array; y2: Float64Array; pp: Int32Array }
+const segCache = new Map<string, {sig: string; seg: Seg | null; dropped: number; errors: Record<string, string>}>()  // by curve and axes
+
+// evaluated axes, per curve and expression, while the data and the document's relevant parts are unchanged
+const axisCache = new Map<string, {sig: string; v: any; error?: string}>()
+const docSigs = new WeakMap<object, string>()
+function evalSig(doc: Doc): string {
+  let s = docSigs.get(doc)
+  if (s === undefined) {
+    s = JSON.stringify([doc.excluded, doc.excludedPoints, doc.tags, doc.saved, doc.db])
+    docSigs.set(doc, s)
+  }
+  return `${data.version}|${s.length}|${hashStr(s)}`
+}
+function hashStr(s: string): number {
+  let h = 2166136261
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619) }
+  return h >>> 0
+}
+function evalAxis(id: string, src: string, arrays: Record<string, Float64Array>, doc: Doc, sig: string) {
+  const k = `${id}\u0000${src}`
+  const c = axisCache.get(k)
+  if (c && c.sig === sig) return c
+  const r = evalOn(id, src, arrays, doc)
+  if (axisCache.size > 50000) axisCache.clear()
+  const e = {sig, v: r.v, error: r.error}
+  axisCache.set(k, e)
+  return e
+}
+
 /** How the window is drawn: plot sizes and current views (zoom) per panel, for display decimation. */
 export interface BuildOpts {
   px?: {w: number; h: number}[]
@@ -29,7 +85,7 @@ export interface BuildOpts {
 
 export interface Built {
   scenes: {title: string; scene: Scene}[]
-  pick: Map<string, PickPoint[]> // glyph id -> index -> curve/point
+  pick: Map<string, PickList> // glyph id -> index -> curve/point
   ids: string[] // curves shown
   warnings: string[]
   errors: Record<string, string> // field -> error
@@ -118,7 +174,7 @@ export function buildXY(w: GraphWin, dark: boolean, doc: Doc = store.doc, opts: 
   const warnings: string[] = []
   const g = checkFields(w, errors)
   const ids = graphIds(w, doc)
-  const pick = new Map<string, PickPoint[]>()
+  const pick = new Map<string, PickList>()
   let shownPts = 0, totalPts = 0
   const units = {x: unitFor(w.x, ids), y: "", y2: ""}
   try { units.y = unitFor(w.y, ids); units.y2 = unitFor(w.y2, ids) } catch { /* reported below */ }
@@ -130,41 +186,80 @@ export function buildXY(w: GraphWin, dark: boolean, doc: Doc = store.doc, opts: 
   const dmap = dashVals ? styleMap([...dashVals.values()], true) : null
   const mmap = markVals ? styleMap([...markVals.values()], true) : null
   // units: merge points of curves sharing the unit fields (table points), sorted by x
-  const curves: {key: string; ids: string[]; x: number[]; y: number[]; y2: number[]; pt: {curve: string; point: number}[]; excluded: boolean}[] = []
+  const curves: Unit[] = []
   let firstErr: Record<string, string> = {}
   let dropped = 0
   const unitKey = (id: string) => g.unit.length ? keyOf(id, g.unit, doc) : id
-  const byUnit = new Map<string, typeof curves[number]>()
+  const parts = new Map<string, {key: string; ids: string[]; excluded: boolean; segs: Seg[]}>()
+  const sig = evalSig(doc)
+  const hasY2 = !!w.y2.trim()
+  const addSeg = (id: string, seg: Seg) => {
+    const k = unitKey(id)
+    const pt = parts.get(k) ?? {key: k, ids: [], excluded: !!doc.excluded[id], segs: []}
+    pt.ids.push(id); pt.segs.push(seg)
+    if (!parts.has(k)) parts.set(k, pt)
+  }
+  const segKey = [w.x, w.y, hasY2 ? w.y2 : "", w.xlog, w.ylog, hasY2 && w.y2log].join("\u0000")
   for (const id of ids) {
+    const ck = id + "\u0001" + segKey
+    const cached = segCache.get(ck)
+    if (cached && cached.sig === sig) {
+      dropped += cached.dropped
+      for (const [k, v] of Object.entries(cached.errors)) if (!firstErr[k]) firstErr[k] = v
+      if (cached.seg) addSeg(id, cached.seg)
+      continue
+    }
     const ca = curveArrays(id, doc)
     if (!ca) continue
-    const rx = evalOn(id, w.x, ca.arrays, doc), ry = evalOn(id, w.y, ca.arrays, doc)
-    const ry2 = w.y2.trim() ? evalOn(id, w.y2, ca.arrays, doc) : null
+    const rx = evalAxis(id, w.x, ca.arrays, doc, sig), ry = evalAxis(id, w.y, ca.arrays, doc, sig)
+    const ry2 = hasY2 ? evalAxis(id, w.y2, ca.arrays, doc, sig) : null
     if (rx.error && !firstErr.x) firstErr.x = rx.error
     if (ry.error && !firstErr.y) firstErr.y = ry.error
     if (ry2?.error && !firstErr.y2) firstErr.y2 = ry2.error
+    const errs: Record<string, string> = {}
+    if (rx.error) errs.x = rx.error
+    if (ry.error) errs.y = ry.error
+    if (ry2?.error) errs.y2 = ry2.error
     const xs = rx.v, ys = ry.v
-    if (!(xs instanceof Float64Array) && typeof xs !== "number") continue
-    if (!(ys instanceof Float64Array) && typeof ys !== "number") continue
-    const n = xs instanceof Float64Array ? xs.length : ys instanceof Float64Array ? ys.length : 1
-    const k = unitKey(id)
-    const u = byUnit.get(k) ?? {key: k, ids: [], x: [], y: [], y2: [], pt: [], excluded: !!doc.excluded[id]}
-    u.ids.push(id)
-    const y2v = ry2?.v
-    for (let i = 0; i < n; i++) {
-      const xv = xs instanceof Float64Array ? xs[i] : (xs as number)
-      const yv = ys instanceof Float64Array ? ys[i] : (ys as number)
-      if (!Number.isFinite(xv) || !Number.isFinite(yv) || (w.xlog && xv <= 0) || (w.ylog && yv <= 0)) { dropped++; continue }
-      u.x.push(xv); u.y.push(yv)
-      const y2x = y2v instanceof Float64Array ? y2v[i] : typeof y2v === "number" ? y2v : NaN
-      u.y2.push(w.y2log && !(y2x > 0) ? NaN : y2x)
-      u.pt.push({curve: id, point: ca.index[i] ?? i})
+    if ((!(xs instanceof Float64Array) && typeof xs !== "number") || (!(ys instanceof Float64Array) && typeof ys !== "number")) {
+      segCache.set(ck, {sig, seg: null, dropped: 0, errors: errs})
+      continue
     }
-    if (!byUnit.has(k)) { byUnit.set(k, u); curves.push(u) }
+    const dropped0 = dropped
+    const n = xs instanceof Float64Array ? xs.length : ys instanceof Float64Array ? ys.length : 1
+    const y2v = ry2?.v
+    const X = (i: number) => xs instanceof Float64Array ? xs[i] : (xs as number)
+    const Y = (i: number) => ys instanceof Float64Array ? ys[i] : (ys as number)
+    const Y2 = (i: number) => { const v = y2v instanceof Float64Array ? y2v[i] : typeof y2v === "number" ? y2v : NaN; return w.y2log && !(v > 0) ? NaN : v }
+    let m = 0
+    const ok = new Uint8Array(n)
+    for (let i = 0; i < n; i++) {
+      const xv = X(i), yv = Y(i)
+      if (!Number.isFinite(xv) || !Number.isFinite(yv) || (w.xlog && xv <= 0) || (w.ylog && yv <= 0)) { dropped++; continue }
+      ok[i] = 1; m++
+    }
+    const seg = {x: new Float64Array(m), y: new Float64Array(m), y2: new Float64Array(m), pp: new Int32Array(m)}
+    for (let i = 0, j = 0; i < n; i++) if (ok[i]) {
+      seg.x[j] = X(i); seg.y[j] = Y(i); seg.y2[j] = Y2(i); seg.pp[j] = ca.index[i] ?? i; j++
+    }
+    if (segCache.size > 50000) segCache.clear()
+    segCache.set(ck, {sig, seg, dropped: dropped - dropped0, errors: errs})
+    addSeg(id, seg)
   }
-  if (g.unit.length) for (const u of curves) {
-    const o = u.x.map((_, i) => i).sort((a, b) => u.x[a] - u.x[b])
-    u.x = o.map(i => u.x[i]); u.y = o.map(i => u.y[i]); u.y2 = o.map(i => u.y2[i]); u.pt = o.map(i => u.pt[i])
+  for (const pt of parts.values()) {
+    if (pt.segs.length === 1) {
+      const sg = pt.segs[0]
+      curves.push({key: pt.key, ids: pt.ids, x: sg.x, y: sg.y, y2: sg.y2, pp: sg.pp, pc: new Int32Array(sg.x.length), excluded: pt.excluded})
+      continue
+    }
+    // merged curves: concatenated, then sorted by x
+    const N = pt.segs.reduce((t, sg) => t + sg.x.length, 0)
+    const cat = {x: new Float64Array(N), y: new Float64Array(N), y2: new Float64Array(N), pp: new Int32Array(N), pc: new Int32Array(N)}
+    let o = 0
+    pt.segs.forEach((sg, c) => { cat.x.set(sg.x, o); cat.y.set(sg.y, o); cat.y2.set(sg.y2, o); cat.pp.set(sg.pp, o); cat.pc.fill(c, o, o + sg.x.length); o += sg.x.length })
+    const ord = Int32Array.from({length: N}, (_, i) => i).sort((a, b) => cat.x[a] - cat.x[b])
+    const take = <T extends Float64Array | Int32Array>(a: T): T => { const r = new (a.constructor as any)(N); for (let i = 0; i < N; i++) r[i] = a[ord[i]]; return r }
+    curves.push({key: pt.key, ids: pt.ids, x: take(cat.x), y: take(cat.y), y2: take(cat.y2), pp: take(cat.pp), pc: take(cat.pc), excluded: pt.excluded})
   }
   for (const [k, v] of Object.entries(firstErr)) if (curves.length === 0) errors[k] = v
   if (dropped) warnings.push(`${dropped} points not shown (missing, or not positive on a log axis)`)
@@ -173,18 +268,17 @@ export function buildXY(w: GraphWin, dark: boolean, doc: Doc = store.doc, opts: 
   const panelOf = (u: typeof curves[number]) => panelVals ? String(panelVals.get(u.ids[0]) ?? "—") : ""
   const panels = Array.from(new Set(curves.map(panelOf))).sort((a, b) => a.localeCompare(b, undefined, {numeric: true}))
   // shared ranges across panels
-  const ext = (arr: number[], log: boolean): [number, number] | undefined => {
+  const ext = (f: "x" | "y" | "y2", log: boolean): [number, number] | undefined => {
     let lo = Infinity, hi = -Infinity
-    for (const v of arr) if (Number.isFinite(v) && (!log || v > 0)) { if (v < lo) lo = v; if (v > hi) hi = v }
+    for (const u of curves) { const arr = u[f]; for (let i = 0; i < arr.length; i++) { const v = arr[i]; if (Number.isFinite(v) && (!log || v > 0)) { if (v < lo) lo = v; if (v > hi) hi = v } } }
     if (!Number.isFinite(lo)) return undefined
     if (log) { const f = (hi / lo) ** 0.04; return [lo / f, hi * f] }
     const pad = (hi - lo) * 0.04 || Math.abs(hi) * 0.05 || 1
     return [lo - pad, hi + pad]
   }
-  const all = (f: "x" | "y" | "y2") => curves.flatMap(u => u[f])
-  const xr = panels.length > 1 ? ext(all("x"), w.xlog) : undefined
-  const yr = panels.length > 1 ? ext(all("y"), w.ylog) : undefined
-  const y2r = w.y2.trim() ? ext(all("y2"), w.y2log) : undefined
+  const xr = panels.length > 1 ? ext("x", w.xlog) : undefined
+  const yr = panels.length > 1 ? ext("y", w.ylog) : undefined
+  const y2r = w.y2.trim() ? ext("y2", w.y2log) : undefined
   const scenes: {title: string; scene: Scene}[] = []
   const anySel = selection.curves.size > 0
   const show = g.show.length ? g.show : []
@@ -214,10 +308,16 @@ export function buildXY(w: GraphWin, dark: boolean, doc: Doc = store.doc, opts: 
       kept.set(u, k && k.length < u.x.length ? k : null)
       totalPts += u.x.length; shownPts += k ? k.length : u.x.length
     }
-    const thin = (u: typeof curves[number], a: number[]) => { const k = kept.get(u); return k ? Array.from(k, i => a[i]) : a }
+    const thin = (u: Unit, a: Float64Array) => {
+      const k = kept.get(u)
+      if (!k) return a
+      const r = new Float64Array(k.length)
+      for (let j = 0; j < k.length; j++) r[j] = a[k[j]]
+      return r
+    }
     const legendItems: {label: string; glyphs: string[]}[] = []
     // one multi_line per colour category and dash, so the legend can hide/show them
-    const buckets = new Map<string, {xs: number[][]; ys: number[][]; ys2: number[][]; color: string[]; alpha: number[]; width: number[]; label: string[]; dash: number; cat: string}>()
+    const buckets = new Map<string, {xs: Float64Array[]; ys: Float64Array[]; ys2: Float64Array[]; color: string[]; alpha: number[]; width: number[]; label: string[]; dash: number; cat: string}>()
     const faint = show.length > 0 && !show.includes("all")
     for (const u of inPanel) {
       const id = u.ids[0]
@@ -258,7 +358,7 @@ export function buildXY(w: GraphWin, dark: boolean, doc: Doc = store.doc, opts: 
       let gi = 0
       for (const [k, us] of [...groups.entries()].sort()) {
         const col = colourFor(gmap, k, CATEGORICAL[0])
-        const agg = aggregate(us.map(u => ({x: u.x, y: u.y})), w.xlog)
+        const agg = aggregate(us.map(u => ({x: Array.from(u.x), y: Array.from(u.y)})), w.xlog)
         const lines: {xs: number[][]; ys: number[][]} = {xs: [], ys: []}
         const bands: {xs: number[][]; ys: number[][]} = {xs: [], ys: []}
         for (const st of show) {
@@ -276,24 +376,39 @@ export function buildXY(w: GraphWin, dark: boolean, doc: Doc = store.doc, opts: 
         legendItems.push({label: `${g.groups.join(", ") || "all"}=${k} (${show.join(", ")}; n=${us.length})`, glyphs: [gid, gid + "b"]})
       }
     }
-    // points (for lasso, tap and hover; visible as markers when Marker by is set)
-    const px: number[] = [], py: number[] = [], pc: string[] = [], pm: string[] = [], pa: number[] = [], plab: string[] = [], ps: number[] = []
-    const pk: PickPoint[] = []
-    const isSel = (q: {curve: string; point: number}) => !!selection.points.get(q.curve)?.has(q.point)
+    // points (for lasso, tap and hover; visible as markers when Marker by is set). Without
+    // markers they are invisible, so they carry no per-point style: the selected points are
+    // drawn by a separate small glyph.
+    let np = 0
+    for (const u of inPanel) { const k = kept.get(u); np += k ? k.length : u.x.length }
+    const px = new Float64Array(np), py = new Float64Array(np)
+    const plab: string[] = new Array(np)
+    const styled = !!mmap
+    const pc: string[] = styled ? new Array(np) : [], pm: string[] = styled ? new Array(np) : []
+    const pa = styled ? new Float32Array(np) : null, ps = styled ? new Float32Array(np) : null
+    const sel = {x: [] as number[], y: [] as number[]}
+    const pk = new PickTable(np)
+    const selPts = selection.points.size > 0
+    const isSel = (u: Unit, i: number) => !!selection.points.get(u.ids[u.pc[i]])?.has(u.pp[i])
+    let o = 0
     for (const u of inPanel) {
+      const ui = pk.units.push(u) - 1
       const id = u.ids[0]
-      const col = u.excluded ? "#9aa0a6" : colourFor(cmap, colourVals?.get(id), CATEGORICAL[0])
-      const mk = mmap ? MARKERS[(mmap.of(markVals!.get(id)) as number) % MARKERS.length] : "circle"
+      const col = styled ? (u.excluded ? "#9aa0a6" : colourFor(cmap, colourVals?.get(id), CATEGORICAL[0])) : ""
+      const mk = styled ? MARKERS[(mmap!.of(markVals!.get(id)) as number) % MARKERS.length] : ""
+      const labels = u.ids.map(curveLabel)
       const k = kept.get(u)
       const n = k ? k.length : u.x.length
-      for (let j = 0; j < n; j++) {
+      for (let j = 0; j < n; j++, o++) {
         const i = k ? k[j] : j
         // the points merged into this one (closer than a pixel) go with it when it is selected
         const next = k ? (j + 1 < n ? k[j + 1] : u.x.length) : i + 1
-        const entry: PickPoint = next > i + 1 ? {...u.pt[i], more: u.pt.slice(i + 1, next)} : u.pt[i]
-        const sp = isSel(u.pt[i]) || !!entry.more?.some(isSel)
-        px.push(u.x[i]); py.push(u.y[i]); pc.push(sp ? "#d62728" : col); pm.push(mk)
-        pa.push(sp ? 1 : mmap ? 0.8 : 0); ps.push(sp ? prefs.markerSize + 2 : mmap ? prefs.markerSize : 5); plab.push(curveLabel(u.pt[i].curve)); pk.push(entry)
+        let sp = false
+        if (selPts) for (let q = i; q < next && !sp; q++) sp = isSel(u, q)
+        px[o] = u.x[i]; py[o] = u.y[i]; plab[o] = labels[u.pc[i]]
+        if (styled) { pc[o] = sp ? "#d62728" : col; pm[o] = mk; pa![o] = sp ? 1 : 0.8; ps![o] = sp ? prefs.markerSize + 2 : prefs.markerSize }
+        if (sp) { sel.x.push(u.x[i]); sel.y.push(u.y[i]) }
+        pk.add(ui, i, next)
       }
     }
     // points excluded inside curves: grey crosses
@@ -307,10 +422,16 @@ export function buildXY(w: GraphWin, dark: boolean, doc: Doc = store.doc, opts: 
       if (rx instanceof Float64Array && ry instanceof Float64Array) for (const i of pts) if (Number.isFinite(rx[i]) && Number.isFinite(ry[i]) && (!w.ylog || ry[i] > 0)) { ex.x.push(rx[i]); ex.y.push(ry[i]) }
     }
     if (ex.x.length) glyphs.push({id: "exp", type: "scatter", data: ex, props: {marker: "x", size: 7, line_color: "#9aa0a6"}})
-    const pid = "pts"
-    glyphs.push({id: pid, type: "scatter", data: {x: px, y: py, color: pc, marker: pm, alpha: pa, size: ps, label: plab},
+    const pid = styled ? "ptsm" : "pts"
+    const hover: [string, string][] = [["curve", "@label"], ["x", "@x{0.000g}"], ["y", "@y{0.000g}"]]
+    if (styled) glyphs.push({id: pid, type: "scatter", data: {x: px, y: py, color: pc, marker: pm, alpha: pa, size: ps, label: plab},
       props: {marker: "@marker", fill_color: "@color", line_color: "@color", fill_alpha: "@alpha", line_alpha: "@alpha", size: "@size"},
-      selectable: true, hover: [["curve", "@label"], ["x", "@x{0.000g}"], ["y", "@y{0.000g}"]]})
+      selectable: true, hover})
+    else {
+      glyphs.push({id: pid, type: "scatter", data: {x: px, y: py, label: plab},
+        props: {marker: "circle", fill_alpha: 0, line_alpha: 0, size: 5}, selectable: true, hover})
+      glyphs.push({id: "selpts", type: "scatter", data: sel, props: {marker: "circle", fill_color: "#d62728", line_color: "#d62728", size: prefs.markerSize + 2}})
+    }
     pick.set(scenes.length + "|" + pid, pk)
     const scene: Scene = {
       key: "", x: {label: exprLabel(w.x, units.x), log: w.xlog, range: xr}, y: {label: exprLabel(w.y, units.y), log: w.ylog, range: yr},
