@@ -54,7 +54,7 @@ Data selector (two releases of one test plan, "latest per wafer"), data browser 
 named selections, XY graphs with Y2 / expressions / Group by, box plot, distribution, wafer map,
 lasso (curve and point mode) with exclude / restore / delete, cleaning rules, extraction of Vt, SS,
 Ion and breakdown with linked table / curve / box plot, TDDB in CVS with per-lot offsets and JEDEC
-checks, undo/redo (30 steps), workspace save / close / reopen on any screen size, PowerPoint report.
+checks, undo/redo (no step limit, kept with the workspace), workspace save / close / reopen on any screen size, PowerPoint report.
 
 Reliability: TDDB in CVS, CCS (Qbd) and voltage ramps; electromigration (Black's law, N lines at a
 ppm target); degradation with profiles for HCI NMOS/PMOS, NBTI and PBTI (master curve, recovery and

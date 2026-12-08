@@ -71,7 +71,12 @@ export type SyncState = "saved" | "syncing" | "offline" | "readonly" | "none"
 export interface SyncDeps {
   session: () => string | null
   key: () => string | null // owner/name, for the local pending queue
-  state: () => unknown // doc, undo, redo, layout
+  state: () => unknown // doc, layout
+  history?: {
+    delta: () => unknown | null // the part of the undo history not stored yet
+    saved: (delta: any, stored: boolean) => void // the server stored it (or refused it: resend all)
+    unsaved: () => void // the server may have lost it: resend all
+  }
   reopen: () => Promise<void> // server restarted: reopen the workspace with the same session id
   onState: (s: SyncState, pending: number, msg?: string) => void
 }
@@ -89,6 +94,7 @@ export class Sync {
   readonly = false
   connected = false
   stateDirty = false
+  private inflight: {history: unknown | null}[] = [] // syncs sent, waiting for their ack (in order)
 
   constructor(deps: SyncDeps) {
     this.deps = deps
@@ -146,7 +152,11 @@ export class Sync {
     if (!this.queue.length && !this.stateDirty) { this.report(); return }
     if (!this.connected) { this.report(); return }
     this.stateDirty = false
-    this.send({type: "sync", session, seq: this.seq, commands: this.queue, state: this.deps.state()})
+    const history = this.deps.history?.delta() ?? null
+    const m: any = {type: "sync", session, seq: this.seq, commands: this.queue, state: this.deps.state()}
+    if (history) m.history = history
+    if (!this.send(m)) { if (history) this.deps.history?.unsaved(); this.stateDirty = true; return }
+    this.inflight.push({history})
     this.report()
   }
 
@@ -157,8 +167,16 @@ export class Sync {
     this.deps.onState(this.queue.length || this.stateDirty ? "syncing" : "saved", this.queue.length)
   }
 
-  private send(m: any) {
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(m))
+  private send(m: any): boolean {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false
+    this.ws.send(JSON.stringify(m))
+    return true
+  }
+
+  /** Syncs that will get no ack: their history is sent again. */
+  private lost() {
+    if (this.inflight.some(f => f.history)) this.deps.history?.unsaved()
+    this.inflight = []
   }
 
   private connect() {
@@ -168,6 +186,7 @@ export class Sync {
     ws.onopen = () => { this.connected = true; this.retry = 1000; this.report(); this.schedule(10) }
     ws.onclose = () => {
       this.connected = false
+      if (this.inflight.length) { this.lost(); this.stateDirty = true }
       this.report()
       setTimeout(() => this.connect(), this.retry)
       this.retry = Math.min(this.retry * 2, 10000)
@@ -175,15 +194,23 @@ export class Sync {
     ws.onmessage = async ev => {
       const m = JSON.parse(ev.data)
       if (m.type === "ack") {
+        const f = this.inflight.shift()
+        if (f?.history) this.deps.history?.saved(f.history, m.history !== false)
+        if (m.history === false) { this.stateDirty = true; this.schedule(10) }
         this.acked = m.seq
         this.queue = this.queue.filter(c => c.seq > m.seq)
         this.persist()
         this.report()
         if (this.queue.length) this.schedule()
+      } else if (m.type === "error" && m.code === "bad-sync") {
+        this.lost()
+        this.deps.onState("offline", this.queue.length, `the workspace refused a change: ${m.message ?? ""}`)
       } else if (m.type === "error" && m.code === "no-session") {
+        this.lost()
         this.deps.onState("offline", this.queue.length, "server restarted: reopening the workspace")
         try { await this.deps.reopen(); this.stateDirty = true; this.schedule(10) } catch (e) { this.report(String(e)) }
       } else if (m.type === "error" && m.code === "readonly") {
+        this.inflight = []
         this.readonly = true
         this.report()
       }

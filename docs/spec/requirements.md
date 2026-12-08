@@ -35,7 +35,7 @@ number the mockup's own requirements, so every test can say what it checks.
 | MK-WF-04 | Script console: Python in a sandboxed server process (syntax check, import whitelist, restricted builtins, CPU/memory/file limits, time limit) with the paillasse API; changes come back as undoable commands | `tests/test_workflows.py` (sandbox tests), e2e step 7d |
 | MK-WF-05 | Reference workflows "MOS Vt, SS, Ion per geometry" and "HCI qualification (JEDEC)" | `tests/test_workflows.py`, e2e step 7d |
 | MK-HELP-01 | English manual in the app: a page per window and command (F1 on the active window), getting started, a standards page per mechanism, examples and demos; every command documented, every link valid | `web/tests/help.test.ts`, e2e step 7c |
-| MK-WS-01 | Workspace save, close, reopen (also on a smaller screen); undo history kept (30 steps) | `tests/test_workspace.py::test_round_trip`, e2e step 8 |
+| MK-WS-01 | Workspace save, close, reopen (also on a smaller screen); undo history kept, with no step limit, saved a step at a time as differences | `tests/test_workspace.py::test_round_trip`, `test_undo_history_saved_step_by_step`, `web/tests/undo.test.ts`, e2e step 8 |
 | MK-WS-02 | Crash during write-back leaves no corrupted workspace; nothing lost | `tests/test_workspace.py::test_crash_during_write_back_keeps_last_good_copy` |
 | MK-WS-03 | Leases: a second user opens read-only; private workspaces hidden; take-over by the same user | `tests/test_workspace.py`, e2e step 9 |
 | MK-WS-04 | SQLite workspace in an xarray-compatible layout (CF ragged arrays) | `tests/test_workspace.py::test_xarray_compatible_layout` |

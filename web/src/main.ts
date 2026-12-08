@@ -72,7 +72,7 @@ async function openWorkspace(owner: string, name: string, readonly: boolean, ses
   resetData()
   addMetas(r.curves)
   const st = r.state ?? {}
-  store.restore({doc: st.doc ?? emptyDoc(), undo: st.undo ?? [], redo: st.redo ?? []})
+  store.restore(st)
   app.sync!.readonly = r.readonly
   app.sync!.restore(r.last_seq)
   app.sync!.flush()
@@ -118,6 +118,7 @@ async function boot() {
     session: () => data.session || null,
     key: () => app.ws ? `${app.ws.owner}/${app.ws.name}` : null,
     state: () => ({...store.snapshot(), layout: app.layout}),
+    history: {delta: () => store.history(), saved: (d, ok) => store.historySaved(d, ok), unsaved: () => store.historyUnsaved()},
     reopen: async () => { if (app.ws) await openWorkspace(app.ws.owner, app.ws.name, app.ws.readonly, app.ws.session) },
     onState: (state, pending, msg) => { app.syncState = {state, pending, msg: msg ?? ""}; renderStatus() },
   })

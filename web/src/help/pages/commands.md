@@ -10,7 +10,7 @@ Each command below says where to find it. **Try it** runs a menu command now.
 
 ## Edit and history
 
-Undo and redo are in the title bar (↶ ↷); every document command is one undo step, whatever its size.
+Undo and redo are in the title bar (↶ ↷); every document command is one undo step, whatever its size. There is no limit on the number of steps, and the history is saved with the workspace: close it, reopen it next week, and you can still undo. Each step keeps only what it changed, so a long history stays small.
 
 {{command:edit.undo}}
 {{command:edit.redo}}

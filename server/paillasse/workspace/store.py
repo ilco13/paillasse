@@ -40,6 +40,7 @@ CREATE TABLE IF NOT EXISTS variables (curve_id TEXT, name TEXT, dims TEXT, dtype
 CREATE TABLE IF NOT EXISTS sources (path TEXT PRIMARY KEY, hash TEXT, first_loaded TEXT);
 CREATE TABLE IF NOT EXISTS commands (seq INTEGER PRIMARY KEY, at TEXT, user TEXT, cmd TEXT);
 CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS history (idx INTEGER PRIMARY KEY, step TEXT);
 """
 
 
@@ -158,10 +159,13 @@ class Handle:
             return [{"path": p, "hash": h, "first_loaded": t} for p, h, t in self.conn.execute("SELECT * FROM sources").fetchall()]
 
     # -- commands and state -----------------------------------------------------
-    def sync(self, seq: int, commands: list[dict], state: dict | None) -> int:
-        """Append commands (idempotent by seq) and store the document state. Returns the last seq."""
+    def sync(self, seq: int, commands: list[dict], state: dict | None, history: dict | None = None) -> tuple[int, bool]:
+        """Append commands (idempotent by seq), store the document state and the changed part of
+        the undo history. Returns the last seq and whether the history was stored: it is refused,
+        and nothing of it written, when it would leave a gap (the browser then sends all of it)."""
         self._check_write()
         now = time.strftime("%Y-%m-%d %H:%M:%S")
+        stored = True
         with self.lock, self.conn:
             for i, cmd in enumerate(commands):
                 s = int(cmd.get("seq", seq - len(commands) + 1 + i))
@@ -169,14 +173,36 @@ class Handle:
             if state is not None:
                 for k, v in state.items():
                     self.conn.execute("INSERT OR REPLACE INTO state VALUES (?, ?)", (k, json.dumps(v)))
+            if history is not None:
+                stored = self._store_history(history)
             row = self.conn.execute("SELECT MAX(seq) FROM commands").fetchone()
             self.last_seq = int(row[0] or 0)
         self.dirty = True
-        return self.last_seq
+        return self.last_seq, stored
+
+    def _store_history(self, history: dict) -> bool:
+        """history = {from, steps, n, pos}: steps replace entries from `from` on; the history has n
+        steps, the first `pos` of which are done (undoable), the rest undone (redoable)."""
+        start, steps, n, pos = int(history["from"]), history["steps"], int(history["n"]), int(history["pos"])
+        if not (0 <= start and start + len(steps) == n and 0 <= pos <= n):
+            raise ValueError("malformed undo history")
+        have = self.conn.execute("SELECT COUNT(*), COALESCE(MAX(idx) + 1, 0) FROM history").fetchone()
+        if have[0] != have[1] or start > have[0]:
+            return False
+        self.conn.execute("DELETE FROM history WHERE idx >= ?", (start,))
+        self.conn.executemany("INSERT INTO history VALUES (?, ?)", ((start + i, json.dumps(st)) for i, st in enumerate(steps)))
+        self.conn.execute("INSERT OR REPLACE INTO state VALUES ('history_pos', ?)", (json.dumps(pos),))
+        self.conn.execute("DELETE FROM state WHERE key IN ('undo', 'redo')")  # the old format: whole documents
+        return True
 
     def state(self) -> dict:
         with self.lock:
-            return {k: json.loads(v) for k, v in self.conn.execute("SELECT key, value FROM state").fetchall()}
+            st = {k: json.loads(v) for k, v in self.conn.execute("SELECT key, value FROM state").fetchall()}
+            try:
+                st["history"] = [json.loads(v) for (v,) in self.conn.execute("SELECT step FROM history ORDER BY idx")]
+            except sqlite3.OperationalError:  # opened read-only before the table existed
+                st["history"] = []
+            return st
 
     def commands(self) -> list[dict]:
         with self.lock:

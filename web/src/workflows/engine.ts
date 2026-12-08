@@ -5,7 +5,7 @@
 
 import {api} from "../api.ts"
 import {attr, attrOverrides, data, fieldsFor, filterIds, visibleIds} from "../data.ts"
-import {defineCommand, newId, registry, store, type GraphWin, type Win, type WorkflowRun} from "../store.ts"
+import {newId, registry, store, type GraphWin, type Win, type WorkflowRun} from "../store.ts"
 import {app} from "../ui/app.ts"
 import {newDatabaseWin} from "../ui/database.ts"
 import {newExtractionWin, recipeCurves, RECIPES} from "../ui/extraction.ts"
@@ -267,8 +267,6 @@ export async function run(wf: Workflow, ref: WfRef, params: Record<string, any>,
   return {run: runRec, tables, outputs, log, results}
 }
 
-defineCommand({name: "workflow.record_run", label: "Record a workflow run", undoable: false,
-  apply: (d, a: {run: WorkflowRun}) => { d.runs = [...(d.runs ?? []), a.run].slice(-200) }})
 
 // ------------------------------------------------------------------ Record
 

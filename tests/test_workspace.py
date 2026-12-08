@@ -101,3 +101,32 @@ def test_xarray_compatible_layout(infra):
     assert {"meta", "curves", "variables", "sources", "commands", "state"} <= tables
     assert len(cs) > 0
     wm.close(h.session)
+
+
+def _step(i):
+    return {"label": f"s{i}", "fwd": [{"p": ["report", "title"], "v": f"t{i}"}], "back": [{"p": ["report", "title"], "v": f"t{i - 1}"}]}
+
+
+def test_undo_history_saved_step_by_step(infra):
+    """The undo history is stored a step at a time, has no length limit and survives a reopen."""
+    wm = WorkspaceManager(infra)
+    wm.create("alice", "hist")
+    h = wm.open_ws("alice", "hist", "alice", False)
+    # an older workspace kept whole documents: they go once the new form is stored
+    h.sync(1, [{"seq": 1}], {"doc": {"v": 0}, "undo": [{"doc": {}, "label": "x"}], "redo": []})
+    assert h.sync(2, [{"seq": 2}], {"doc": {"v": 1}}, {"from": 0, "steps": [_step(i) for i in range(500)], "n": 500, "pos": 500}) == (2, True)
+    assert "undo" not in h.state() and "redo" not in h.state()
+    # a new command after three undos replaces the three redoable steps
+    assert h.sync(3, [{"seq": 3}], None, {"from": 497, "steps": [_step(900)], "n": 498, "pos": 498})[1]
+    # only the position changes (undo, redo)
+    assert h.sync(4, [{"seq": 4}], None, {"from": 498, "steps": [], "n": 498, "pos": 400})[1]
+    # a delta that would leave a gap is refused and changes nothing
+    assert h.sync(5, [{"seq": 5}], None, {"from": 600, "steps": [_step(1)], "n": 601, "pos": 601}) == (5, False)
+    with pytest.raises(ValueError):
+        h.sync(6, [], None, {"from": 0, "steps": [_step(1)], "n": 5, "pos": 0})
+    wm.close(h.session)
+    h2 = wm.open_ws("alice", "hist", "alice", True)
+    st = h2.state()
+    assert len(st["history"]) == 498 and st["history"][497]["label"] == "s900" and st["history"][496]["label"] == "s496"
+    assert st["history_pos"] == 400
+    wm.close(h2.session)

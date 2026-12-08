@@ -11,6 +11,10 @@
   BokehJS derives CSS classes from them.
 - Every user action is a named command (`web/src/store.ts`, `web/src/ui/commands.ts`); document
   commands are undoable and synced to the workspace over the WebSocket.
+- Undo/redo (`web/src/history.ts`): every change to the document is a document command defined in
+  `web/src/store.ts` (`apply`), and one undo step stored as a difference. The document is frozen:
+  never change `store.doc` in place. A new document command needs an example in
+  `web/tests/undo.test.ts`, which checks it undoes and redoes exactly (the test fails otherwise).
 - Run before pushing: `.venv/bin/python -m pytest`, `cd web && npx tsc --noEmit && npm test`,
   `python e2e/run.py` (rebuild the web app first: `cd web && npm run build`).
 - Help: the manual is `web/src/help/pages/*.md`. Every command needs a `{{command:name}}` line on

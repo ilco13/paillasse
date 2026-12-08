@@ -498,9 +498,14 @@ def create_app(cfg: Config, proxy_secret: str | None, web_dist: Path | None = No
                     if h.readonly:
                         await socket.send_json({"type": "error", "code": "readonly", "seq": msg.get("seq")})
                         continue
-                    last = await run_in_threadpool(h.sync, msg["seq"], msg.get("commands", []), msg.get("state"))
+                    try:
+                        last, stored = await run_in_threadpool(h.sync, msg["seq"], msg.get("commands", []), msg.get("state"),
+                                                               msg.get("history"))
+                    except (ValueError, KeyError, TypeError) as e:
+                        await socket.send_json({"type": "error", "code": "bad-sync", "message": str(e), "seq": msg.get("seq")})
+                        continue
                     schedule_write_back(h)
-                    await socket.send_json({"type": "ack", "seq": last})
+                    await socket.send_json({"type": "ack", "seq": last, "history": stored})
         except WebSocketDisconnect:
             pass
 

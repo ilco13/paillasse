@@ -212,6 +212,9 @@ function assert(c, msg) { if (!c) throw new Error("assertion failed: " + msg) }
   await file.saveAs(`${OUT}/report.pptx`)
   const before = (await doc()).order.length
   await p.waitForFunction(() => /saved/.test(document.querySelector("[data-status=sync]")?.textContent ?? ""), null, {timeout: 15000})
+  const hist = () => p.evaluate(() => JSON.stringify({steps: window.__paillasse.steps, pos: window.__paillasse.pos}))
+  const histBefore = await hist()
+  const docBefore = JSON.stringify(await doc())
   await p.click("[data-menu=File]"); await p.click("[data-cmd='workspace.close']")
   await p.waitForSelector("text=no workspace")
   await p.setViewportSize({width: 1100, height: 700})
@@ -222,12 +225,18 @@ function assert(c, msg) { if (!c) throw new Error("assertion failed: " + msg) }
   const after = await doc()
   assert(after.order.length === before && Object.keys(after.excluded).length === byRule, "windows and exclusions restored")
   await p.screenshot({path: `${OUT}/4-reopened-small.png`})
-  // undo history survives the reopen: undo the report settings, then the TDDB window
-  assert(await p.evaluate(() => window.__paillasse.undoStack.length) >= 5, "undo history restored")
-  await p.keyboard.press("Control+z"); await p.keyboard.press("Control+z")
+  // the whole undo history survives the reopen, step for step
+  assert(await hist() === histBefore, "undo history restored identical")
+  assert(await p.evaluate(() => window.__paillasse.pos) >= 5, "undo history restored")
+  // undo back to the last window opened, then redo everything: the document is as it was
+  let undone = 0
+  while ((await doc()).order.length === before) {
+    assert(await p.evaluate(() => window.__paillasse.canUndo), "a window was opened in this session")
+    await p.keyboard.press("Control+z"); undone++
+  }
   assert((await doc()).order.length === before - 1, "undo after reopening closes the last window opened")
-  await p.keyboard.press("Control+y"); await p.keyboard.press("Control+y")
-  assert((await doc()).order.length === before, "redo")
+  for (let i = 0; i < undone; i++) await p.keyboard.press("Control+y")
+  assert(JSON.stringify(await doc()) === docBefore, "redo gives the document back exactly")
 
   step(9, "a second user finds the workspace and opens it read-only")
   const bob = await ctx.newPage()

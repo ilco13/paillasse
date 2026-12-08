@@ -67,8 +67,8 @@ export function registerUiCommands(openWs: OpenFn, closeWs: () => Promise<void>,
     await closeWs(); await api("quit", {}); document.body.innerHTML = "<p style='padding:2em'>Paillasse stopped. You can close this tab.</p>"
   }})
   // Edit
-  C({name: "edit.undo", label: "Undo", key: "Ctrl+Z", enabled: () => canEdit() && store.undoStack.length > 0, run: () => store.undo()})
-  C({name: "edit.redo", label: "Redo", key: "Ctrl+Y", enabled: () => canEdit() && store.redoStack.length > 0, run: () => store.redo()})
+  C({name: "edit.undo", label: "Undo", key: "Ctrl+Z", enabled: () => canEdit() && store.canUndo, run: () => store.undo()})
+  C({name: "edit.redo", label: "Redo", key: "Ctrl+Y", enabled: () => canEdit() && store.canRedo, run: () => store.redo()})
   C({name: "selection.exclude", label: "Exclude selection", key: "Del", enabled: canEdit, run: () => excludeSelection()})
   C({name: "selection.exclude_reason", label: "Exclude with a reason…", enabled: canEdit, run: () => excludeSelection(true)})
   C({name: "selection.restore", label: "Restore", key: "Ctrl+R", enabled: canEdit, run: () => restoreSelection()})
