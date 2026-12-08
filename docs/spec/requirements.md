@@ -19,6 +19,7 @@ number the mockup's own requirements, so every test can say what it checks.
 | MK-UI-02 | Windows docked or floating (MDI mode), side panels dockable left or right | Window and View menus; manual |
 | MK-UI-03 | Data browser with facets, named selections, drag onto graphs | e2e step 3 |
 | MK-GR-01 | XY graphs with Y2, expressions (gm), colour by, Group by; box plot, distribution, wafer map | e2e steps 3, 6 |
+| MK-GR-02 | Display decimation: a point less than a pixel from the last drawn point of its curve (X, Y, Y2) is not drawn; redone for the plot size and the current view after a zoom or pan; header shows points drawn; data, selections and pictures keep every point | `web/tests/decimate.test.ts`, e2e step 4 |
 | MK-SEL-01 | Lasso in curve and point mode; exclude, restore, delete; one undo step per action | e2e step 4 |
 | MK-CLN-01 | Cleaning rules flag defective curves; nothing excluded until confirmed | `tests/test_cleaning.py`, e2e step 5 |
 | MK-EXT-01 | Vt (max gm, constant current), SS, Ion recover the true values within tolerance | `tests/test_extraction.py` |

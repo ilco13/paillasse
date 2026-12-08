@@ -11,16 +11,30 @@ import {
 } from "../data.ts"
 import type {Glyph, Scene} from "./adapter.ts"
 import {aggregate} from "../lang/interp.ts"
+import {decimate, extent} from "./decimate.ts"
 import {prefs} from "../prefs.ts"
 
 export {aggregate}
 
+/** A drawn point and, when display decimation merged others into it, the points it stands for. */
+export interface PickPoint { curve: string; point: number; more?: {curve: string; point: number}[] }
+
+/** How the window is drawn: plot sizes and current views (zoom) per panel, for display decimation. */
+export interface BuildOpts {
+  px?: {w: number; h: number}[]
+  views?: ({x?: [number, number]; y?: [number, number]; y2?: [number, number]} | undefined)[]
+  /** every point, no decimation (pictures for export) */
+  full?: boolean
+}
+
 export interface Built {
   scenes: {title: string; scene: Scene}[]
-  pick: Map<string, {curve: string; point: number}[]> // glyph id -> index -> curve/point
+  pick: Map<string, PickPoint[]> // glyph id -> index -> curve/point
   ids: string[] // curves shown
   warnings: string[]
   errors: Record<string, string> // field -> error
+  /** points drawn and points in the data, when display decimation dropped some */
+  drawn?: {shown: number; total: number}
   stats?: {group: string; N: number; mean: number; median: number; sigma: number; min: number; max: number; q1: number; q3: number}[]
 }
 
@@ -99,12 +113,13 @@ export function quantiles(v: number[]) {
 
 // ------------------------------------------------------------------ XY
 
-export function buildXY(w: GraphWin, dark: boolean, doc: Doc = store.doc): Built {
+export function buildXY(w: GraphWin, dark: boolean, doc: Doc = store.doc, opts: BuildOpts = {}): Built {
   const errors: Record<string, string> = {}
   const warnings: string[] = []
   const g = checkFields(w, errors)
   const ids = graphIds(w, doc)
-  const pick = new Map<string, {curve: string; point: number}[]>()
+  const pick = new Map<string, PickPoint[]>()
+  let shownPts = 0, totalPts = 0
   const units = {x: unitFor(w.x, ids), y: "", y2: ""}
   try { units.y = unitFor(w.y, ids); units.y2 = unitFor(w.y2, ids) } catch { /* reported below */ }
   const colourVals = styleValues(ids, w.colourBy, doc, errors, "colourBy")
@@ -176,6 +191,30 @@ export function buildXY(w: GraphWin, dark: boolean, doc: Doc = store.doc): Built
   for (const pv of panels) {
     const inPanel = curves.filter(u => panelOf(u) === pv)
     const glyphs: Glyph[] = []
+    // display decimation: pixel scales from the plot's size and current view (else the data extent)
+    const pi = scenes.length
+    const size = opts.px?.[pi] ?? opts.px?.[0] ?? {w: 1400, h: 900}
+    const view = opts.views?.[pi]
+    const span = (f: "x" | "y" | "y2", log: boolean, given?: [number, number]): [number, number] | null => {
+      // a view a scale cannot use (zoomed out past zero on a log axis) falls back to the data
+      const v = view?.[f]
+      if (v && Number.isFinite(v[0]) && Number.isFinite(v[1]) && v[0] !== v[1] && (!log || (v[0] > 0 && v[1] > 0))) return v
+      if (given) return given
+      let lo = Infinity, hi = -Infinity
+      for (const u of inPanel) { const e = extent(u[f], log); if (e) { lo = Math.min(lo, e[0]); hi = Math.max(hi, e[1]) } }
+      return lo < hi ? [lo, hi] : null
+    }
+    const rX = span("x", w.xlog, xr), rY = span("y", w.ylog, yr), rY2 = w.y2.trim() ? span("y2", w.y2log, y2r) : null
+    const plotW = Math.max(50, size.w - 70), plotH = Math.max(50, size.h - 60)
+    const sX = rX && {lo: rX[0], hi: rX[1], log: w.xlog, px: plotW}, sY = rY && {lo: rY[0], hi: rY[1], log: w.ylog, px: plotH}
+    const sY2 = rY2 && {lo: rY2[0], hi: rY2[1], log: w.y2log, px: plotH}
+    const kept = new Map<typeof curves[number], Int32Array | null>()
+    for (const u of inPanel) {
+      const k = opts.full || !sX || !sY ? null : decimate(u.x, u.y, sX, sY, sY2 ? u.y2 : null, sY2)
+      kept.set(u, k && k.length < u.x.length ? k : null)
+      totalPts += u.x.length; shownPts += k ? k.length : u.x.length
+    }
+    const thin = (u: typeof curves[number], a: number[]) => { const k = kept.get(u); return k ? Array.from(k, i => a[i]) : a }
     const legendItems: {label: string; glyphs: string[]}[] = []
     // one multi_line per colour category and dash, so the legend can hide/show them
     const buckets = new Map<string, {xs: number[][]; ys: number[][]; ys2: number[][]; color: string[]; alpha: number[]; width: number[]; label: string[]; dash: number; cat: string}>()
@@ -189,7 +228,7 @@ export function buildXY(w: GraphWin, dark: boolean, doc: Doc = store.doc): Built
       const bkey = `${cat}|${dash}`
       const b = buckets.get(bkey) ?? {xs: [], ys: [], ys2: [], color: [], alpha: [], width: [], label: [], dash, cat}
       const sel = u.ids.some(i => selection.curves.has(i))
-      b.xs.push(u.x); b.ys.push(u.y); b.ys2.push(u.y2)
+      b.xs.push(thin(u, u.x)); b.ys.push(thin(u, u.y)); b.ys2.push(thin(u, u.y2))
       b.color.push(excl ? "#9aa0a6" : colourFor(cmap, cv, CATEGORICAL[0]))
       b.alpha.push(excl ? 0.35 : faint ? 0.18 : anySel && !sel ? 0.3 : 0.9)
       b.width.push(sel ? Math.max(3, prefs.lineWidth + 1.7) : prefs.lineWidth)
@@ -239,15 +278,22 @@ export function buildXY(w: GraphWin, dark: boolean, doc: Doc = store.doc): Built
     }
     // points (for lasso, tap and hover; visible as markers when Marker by is set)
     const px: number[] = [], py: number[] = [], pc: string[] = [], pm: string[] = [], pa: number[] = [], plab: string[] = [], ps: number[] = []
-    const pk: {curve: string; point: number}[] = []
+    const pk: PickPoint[] = []
+    const isSel = (q: {curve: string; point: number}) => !!selection.points.get(q.curve)?.has(q.point)
     for (const u of inPanel) {
       const id = u.ids[0]
       const col = u.excluded ? "#9aa0a6" : colourFor(cmap, colourVals?.get(id), CATEGORICAL[0])
       const mk = mmap ? MARKERS[(mmap.of(markVals!.get(id)) as number) % MARKERS.length] : "circle"
-      for (let i = 0; i < u.x.length; i++) {
-        const sp = selection.points.get(u.pt[i].curve)?.has(u.pt[i].point)
+      const k = kept.get(u)
+      const n = k ? k.length : u.x.length
+      for (let j = 0; j < n; j++) {
+        const i = k ? k[j] : j
+        // the points merged into this one (closer than a pixel) go with it when it is selected
+        const next = k ? (j + 1 < n ? k[j + 1] : u.x.length) : i + 1
+        const entry: PickPoint = next > i + 1 ? {...u.pt[i], more: u.pt.slice(i + 1, next)} : u.pt[i]
+        const sp = isSel(u.pt[i]) || !!entry.more?.some(isSel)
         px.push(u.x[i]); py.push(u.y[i]); pc.push(sp ? "#d62728" : col); pm.push(mk)
-        pa.push(sp ? 1 : mmap ? 0.8 : 0); ps.push(sp ? prefs.markerSize + 2 : mmap ? prefs.markerSize : 5); plab.push(curveLabel(u.pt[i].curve)); pk.push(u.pt[i])
+        pa.push(sp ? 1 : mmap ? 0.8 : 0); ps.push(sp ? prefs.markerSize + 2 : mmap ? prefs.markerSize : 5); plab.push(curveLabel(u.pt[i].curve)); pk.push(entry)
       }
     }
     // points excluded inside curves: grey crosses
@@ -278,7 +324,7 @@ export function buildXY(w: GraphWin, dark: boolean, doc: Doc = store.doc): Built
     scenes.push({title: panelVals ? `${w.panelsBy} = ${pv}` : "", scene})
   }
   if (!scenes.length) scenes.push({title: "", scene: emptyScene(w, dark, exprLabel(w.x, units.x), exprLabel(w.y, units.y))})
-  return {scenes, pick, ids, warnings, errors}
+  return {scenes, pick, ids, warnings, errors, drawn: shownPts < totalPts ? {shown: shownPts, total: totalPts} : undefined}
 }
 
 function emptyScene(w: GraphWin, dark: boolean, xl: string, yl: string): Scene {
@@ -534,11 +580,11 @@ export function buildWafer(w: GraphWin, dark: boolean, doc: Doc = store.doc): Bu
   return {scenes, pick, ids, warnings, errors}
 }
 
-export function build(w: GraphWin, dark: boolean, doc: Doc = store.doc): Built {
+export function build(w: GraphWin, dark: boolean, doc: Doc = store.doc, opts: BuildOpts = {}): Built {
   if (w.type === "box") return buildBox(w, dark, doc)
   if (w.type === "cdf") return buildCdf(w, dark, doc)
   if (w.type === "wafer") return buildWafer(w, dark, doc)
-  return buildXY(w, dark, doc)
+  return buildXY(w, dark, doc, opts)
 }
 
 /** Smart defaults: graph type, axes and colour follow the data (REQ-GB-010..013). */

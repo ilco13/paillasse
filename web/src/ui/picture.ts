@@ -7,7 +7,7 @@ import type {Plot} from "../graphs/adapter.ts"
 import type {Scene} from "../graphs/adapter.ts"
 import {prefs} from "../prefs.ts"
 
-export interface PicturePart { plot: Plot; label?: string; lightScene?: Scene }
+export interface PicturePart { plot: Plot; label?: string; /** every point, built for the picture's theme */ scene?: Scene }
 
 const NS = "http://www.w3.org/2000/svg"
 
@@ -17,7 +17,7 @@ export async function composeSvg(parts: PicturePart[]): Promise<{svg: string; wi
   const placed: {x: number; y: number; w: number; h: number; inner: string; label?: string}[] = []
   for (const p of parts) {
     const r = p.plot.el.getBoundingClientRect()
-    const s = await p.plot.svg({light, transparent, lightScene: p.lightScene})
+    const s = await p.plot.svg({light, transparent, scene: p.scene})
     if (!s) continue
     placed.push({x: r.left, y: r.top, w: s.width || r.width, h: s.height || r.height, inner: s.svg, label: p.label})
   }

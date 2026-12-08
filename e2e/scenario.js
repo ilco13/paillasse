@@ -110,6 +110,35 @@ function assert(c, msg) { if (!c) throw new Error("assertion failed: " + msg) }
   await p.mouse.click(plot.x + plot.width * 0.5, plot.y + plot.height * 0.5, {button: "right"})
   await p.click(".ctxmenu button:has-text('Restore')")
   assert(Object.keys((await doc()).excluded).length === 0, "restore")
+  // display decimation: zooming out puts more points on the same pixel, so fewer are drawn; the
+  // header says how many; every point is still in the data
+  const drawnNow = () => p.evaluate(() => {
+    const v = [...window.__paillasseData.app.views.values()].find(v => v.built?.pick)
+    let pts = 0
+    for (const s of v.plots[0].sources.values()) pts += s.data.x?.length ?? 0
+    const f = v.plots[0].fig
+    return {pts, drawn: v.built.drawn ?? null, views: v.views.filter(Boolean).length, xr: [f.x_range.start, f.x_range.end],
+      head: v.head.querySelector("[data-drawn]")?.getAttribute("data-drawn") ?? null}
+  })
+  const drawn0 = await drawnNow()
+  await p.mouse.move(plot.x + plot.width * 0.5, plot.y + plot.height * 0.5)
+  for (let i = 0; i < 4; i++) { await p.mouse.wheel(0, 300); await p.waitForTimeout(40) }
+  await p.waitForTimeout(1500)
+  assert((await drawnNow()).views === 1, "a wheel zoom records the view")
+  // the 57-point curves are 2.5 px apart: widen x (as a strong zoom out would) so they fall within a pixel
+  await p.evaluate(() => {
+    const v = [...window.__paillasseData.app.views.values()].find(v => v.built?.pick)
+    const f = v.plots[0].fig
+    f.x_range.setv({start: -60, end: 60})
+    v.plots[0].view.trigger_ranges_update_event()
+  })
+  await p.waitForTimeout(1500)
+  const drawn1 = await drawnNow()
+  assert(drawn1.views > 0 && drawn1.pts < drawn0.pts && drawn1.drawn && drawn1.head === `${drawn1.drawn.shown}/${drawn1.drawn.total}`,
+    `zoomed out: ${JSON.stringify(drawn0)} -> ${JSON.stringify(drawn1)}`)
+  const [shown, total] = drawn1.head.split("/").map(Number)
+  console.log(`   decimation: ${drawn0.pts} points drawn, ${shown} of ${total} once zoomed out`)
+  await p.click("[data-window] .bk-tool-icon-reset, [data-window] [title='Reset']").catch(() => {})
 
   step(5, "cleaning flags")
   await p.click("[data-menu=Analysis]"); await p.click("[data-cmd='analysis.clean']")

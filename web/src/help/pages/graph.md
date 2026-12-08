@@ -31,6 +31,11 @@ A graph can show several selections at once, each a layer (the **Layers** tab): 
 ## Working on the graph
 
 - Mouse wheel zooms; the tool bar on the right of the graph has pan, box zoom, lasso, box select, hover, reset and save.
+- Points closer than a pixel to the previous point of their curve (in X, Y and Y2) are not drawn, because
+  they would land on the same pixel. The header then says "· N of M points drawn". Zoom in or pan and the
+  graph is thinned again for the new view, so more points appear. Only the drawing is thinned: selections,
+  extractions, statistics, copied and exported pictures use every point, and a point picked with the lasso
+  brings along the points hidden behind it.
 - Lasso is the default drag gesture: see [Selecting and excluding](selection).
 - Right-click opens the selection menu (exclude, restore, delete, keep only, hide, tag, copy, open in a new graph…).
 - Click a legend entry to hide or show that group.
