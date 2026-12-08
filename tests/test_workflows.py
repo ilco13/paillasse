@@ -169,3 +169,17 @@ paillasse.result({'n': n['value'], 'lo': n['ci'][0], 'hi': n['ci'][1], 'lines': 
     assert client.post("/api/workflows/save", json={"folder": "shared", "workflow": wf}, headers=ADMIN).json()["version"] == 1
     assert client.post("/api/workflows/fork", json={"folder": "shared", "name": wf["name"]}, headers=H).json()["version"] == 1
     assert client.get("/api/workflows/schema", headers=H).json()["$id"] == "paillasse-workflow/1"
+
+
+def test_script_editor_check_and_api(client):
+    """The script editor underlines what the sandbox refuses, by line, and completes the paillasse API."""
+    r = client.post("/api/scripts/check", json={"code": "x = 1\nimport os\nprint(x.__class__)\n"}, headers=H).json()
+    assert {e["line"] for e in r["errors"]} == {2, 3}
+    assert any("import os is not allowed" in e["message"] for e in r["errors"])
+    assert client.post("/api/scripts/check", json={"code": "def f(:\n"}, headers=H).json()["errors"][0]["line"] == 1
+    assert client.post("/api/scripts/check", json={"code": "import numpy as np\nprint(np.pi)\n"}, headers=H).json() == {"errors": []}
+    api = client.get("/api/scripts/api", headers=H).json()
+    m = {x["name"]: x for x in api["methods"]}
+    assert {"curves", "extract", "tag", "untag", "open_window", "table", "result"} <= set(m)
+    assert m["extract"]["signature"] == "extract(recipe, ids=None, **params)" and "recipe" in m["extract"]["doc"]
+    assert "numpy" in api["modules"] and "os" not in api["modules"]

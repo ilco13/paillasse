@@ -225,8 +225,18 @@ function assert(c, msg) { if (!c) throw new Error("assertion failed: " + msg) }
 
   step("7d", "script console and a reference workflow: bind, validate, run, review")
   await p.click("[data-menu=Workflow]"); await p.click("[data-cmd='workflow.console']")
-  await p.waitForSelector(".console-code")
-  await p.locator(".console-code").fill("r = paillasse.analyse('em')\npaillasse.result(round(r['params']['n']['value'], 2))\n")
+  await p.waitForSelector(".console-code .cm-content")
+  // the code editor: a refused import is underlined before anything runs, keywords are coloured,
+  // the paillasse API is completed
+  const code = p.locator(".console-code .cm-content")
+  await code.fill("import os\n")
+  await p.waitForSelector(".console-code .cm-lintRange-error", {timeout: 10000})
+  await code.fill("for c in paillasse.cur")
+  await p.waitForSelector(".cm-tooltip-autocomplete >> text=curves", {timeout: 10000})
+  await p.keyboard.press("Escape")
+  assert(await p.locator(".console-code .tok-keyword").count() > 0, "keywords highlighted")
+  await code.fill("r = paillasse.analyse('em')\npaillasse.result(round(r['params']['n']['value'], 2))\n")
+  await p.waitForSelector(".console-code .cm-lintRange-error", {state: "detached", timeout: 10000})
   await p.click("[data-action=console-run]")
   await p.waitForSelector("[data-status=console] >> text=result:", {timeout: 60000})
   assert(/result: 2(\.0)?\b/.test(await p.locator("[data-status=console]").innerText()), "console: EM n = 2")

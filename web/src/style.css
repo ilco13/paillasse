@@ -243,10 +243,30 @@ kbd { font-family: var(--mono); font-size: 11px; border: 1px solid var(--line); 
 .wf-step { display: flex; gap: 6px; align-items: center; padding: 2px 0; }
 .wf-step.off { opacity: .5; }
 .wf-step input:not([type]) { flex: 1; }
-.wf-json, .wf-code, .console-code { width: 100%; box-sizing: border-box; font-family: var(--mono); font-size: 12px; tab-size: 4; }
-.wf-json { min-height: 420px; }
+/* code editor (CodeMirror): syntax colours for the light and dark themes */
+.code-editor { width: 100%; box-sizing: border-box; }
+.code-editor .cm-editor { min-height: calc(var(--cm-min-lines, 6) * 17px + 8px); max-height: var(--cm-max-height, none); }
+.code-editor.wf-json .cm-editor { height: 440px; }
+.code-editor.wf-code { margin: 2px 0 8px; }
+.cm-api-doc { max-width: 420px; white-space: pre-wrap; font-size: 12px; padding: 4px 6px; }
+.tok-keyword, .tok-operatorKeyword, .tok-controlKeyword { color: #8b3fb0; font-weight: 600; }
+.tok-string, .tok-string2 { color: #1b7f3b; }
+.tok-number, .tok-bool, .tok-atom { color: #b25e00; }
+.tok-comment { color: #7a8190; font-style: italic; }
+.tok-variableName.tok-definition, .tok-function { color: #1f5fbf; }
+.tok-propertyName { color: #0f6f86; }
+.tok-className, .tok-typeName { color: #a3460b; }
+.tok-invalid { color: var(--err); }
+.dark .tok-keyword, .dark .tok-operatorKeyword, .dark .tok-controlKeyword { color: #d49cff; }
+.dark .tok-string, .dark .tok-string2 { color: #8fd18f; }
+.dark .tok-number, .dark .tok-bool, .dark .tok-atom { color: #f0b35a; }
+.dark .tok-comment { color: #8a91a0; }
+.dark .tok-variableName.tok-definition, .dark .tok-function { color: #79b8ff; }
+.dark .tok-propertyName { color: #6fd3e6; }
+.dark .tok-className, .dark .tok-typeName { color: #ff9e64; }
 .pane.console { display: flex; flex-direction: column; gap: 6px; padding: 6px; overflow: hidden; }
-.console-code { flex: 0 0 auto; min-height: 180px; resize: vertical; }
+.console-code { flex: 0 0 auto; }
+.console-code .cm-editor { max-height: 45vh; }
 .console-out { flex: 1; overflow: auto; border-top: 1px solid var(--line); padding-top: 4px; }
 
 /* Load data: Files and By lot tabs */

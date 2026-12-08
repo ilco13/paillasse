@@ -2,6 +2,17 @@
 
 **Workflow › Script console** ([[Ctrl+Shift+E]]) runs Python on the server, on the workspace's visible curves. Type the script, then **Run** ([[Ctrl+Enter]]). The output, tables, result and changes appear below. **Examples…** inserts ready-made scripts. **Save as workflow…** opens the editor with the script as a workflow step.
 
+
+## The code editor {#editor}
+
+Scripts are written in a code editor, in the console and in the [workflow editor](workflows#editor) (each script step, and the whole file as JSON):
+
+- Python colours (keywords, strings, numbers, comments), line numbers, folding, matching brackets, automatic indentation (4 spaces; [[Tab]] indents, [[Shift+Tab]] unindents);
+- completion as you type: `paillasse.` lists the API with each call's arguments and help, `c.` a curve's `id`, `arrays()` and `get()`, `import ` the modules a script may use; [[Ctrl+Space]] asks for it;
+- what the sandbox would refuse (an import that is not allowed, a private attribute, `open`, `eval`…) is **underlined on its line** a moment after you stop typing, with the reason — nothing is run to check;
+- [[Ctrl+F]] searches and replaces, [[Ctrl+Z]] / [[Ctrl+Y]] undo and redo the typing (not the workspace), [[Ctrl+Enter]] runs the console's script;
+- in the JSON of a workflow file, syntax errors are underlined, and the steps on the left follow your edits once the file parses.
+
 ## The sandbox
 
 Scripts run in a separate process with limits: CPU time and wall-clock time (60 s by default), 2 GB of memory, no file writes, an empty folder and no environment. Imports are limited to `math`, `statistics`, `numpy` (also as `np`), `json`, `re`, `itertools`, `collections`, `functools` and `random`. Private attributes (`._…`), `open`, `eval`, `exec`, `getattr`, `globals` and numpy's file readers are refused before the script runs, with the line number. A script reaches the data only through `paillasse`.

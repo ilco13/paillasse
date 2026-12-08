@@ -382,6 +382,34 @@ def create_app(cfg: Config, proxy_secret: str | None, web_dist: Path | None = No
     def wf_get(request: Request, folder: str, name: str, owner: str = "", version: int | None = None):
         return wf_call(infra.workflows.get, folder, name, user_of(request), owner, version)
 
+    # ------------------------------------------------------------ script editor: sandbox check and API
+    @app.post("/api/scripts/check")
+    async def script_check(request: Request):
+        """The sandbox's refusals for a script, by line, for the editor to underline (runs nothing)."""
+        import re as _re
+        from .workflows.sandbox import check
+        out = []
+        for e in check(str((await request.json()).get("code", ""))):
+            m = _re.match(r"line (\d+): (.*)", e)
+            out.append({"line": int(m.group(1)), "message": m.group(2)} if m else {"line": 1, "message": e})
+        return {"errors": out}
+
+    @app.get("/api/scripts/api")
+    def script_api():
+        """The paillasse API and the modules a script may import, for completion in the editor."""
+        import inspect
+        from .workflows import runner, sandbox
+        methods = []
+        for name, f in inspect.getmembers(runner.Paillasse, inspect.isfunction):
+            if name.startswith("_"):
+                continue
+            sig = str(inspect.signature(f)).replace("(self, ", "(").replace("(self)", "()")
+            methods.append({"name": name, "signature": f"{name}{sig}", "doc": inspect.getdoc(f) or ""})
+        return {"methods": methods, "modules": sorted(sandbox.ALLOWED_MODULES),
+                "curve": [{"name": "id", "signature": "id", "doc": "The curve's id."},
+                          {"name": "arrays", "signature": "arrays()", "doc": inspect.getdoc(runner.Curve.arrays) or ""},
+                          {"name": "get", "signature": "get(attribute, default=None)", "doc": "An attribute of the curve (lot, wafer, device, meas, source_file…)."}]}
+
     @app.post("/api/workflows/validate")
     async def wf_validate(request: Request):
         return {"errors": validate_workflow((await request.json()).get("workflow"))}

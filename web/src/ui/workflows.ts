@@ -10,6 +10,7 @@ import {confirmDialog, dialog, download, h, toast} from "./dom.ts"
 import {fmt, visibleIds} from "../data.ts"
 import {commandLog} from "./sidebar.ts"
 import {configDialog, configSummary} from "./wfconfig.ts"
+import {codeEditor, type CodeEditor} from "./code.ts"
 import {
   configure, effectiveBindings, hashOf, paramFiles, plan, queryLabel, recorder, run, runScript, slugName, startRecording, stopRecording, workflowFromSteps,
   type Binding, type PlanRow, type RunReport, type WfRef, type Workflow,
@@ -243,9 +244,16 @@ export async function editorDialog(wf0: Workflow, ref: WfRef | null) {
   await dialog(`Workflow editor — ${wf.title}${ref ? ` (${ref.folder}, v${wf.version})` : " (new)"}`, close => {
     const meta = h("div", {class: "form wf-meta"})
     const stepsBox = h("div", {class: "wf-steps"})
-    const json = h("textarea", {class: "wf-json", spellcheck: false, "aria-label": "workflow JSON", rows: 24}) as HTMLTextAreaElement
     const msg = h("div", {class: "muted", "data-status": "wf-validate"})
-    const sync = () => { json.value = JSON.stringify(wf, null, 1) }
+    // the whole file as JSON: edits are read back when they parse (a pause in typing)
+    let fromJson = false, jsonTimer = 0, syncing = false
+    const readJson = (v: string) => {
+      try { wf = JSON.parse(v); fromJson = true; renderSteps(); fromJson = false; msg.textContent = "JSON read"; msg.className = "muted" }
+      catch (e) { msg.textContent = `JSON: ${(e as Error).message}`; msg.className = "warn-text" }
+    }
+    const json = codeEditor({value: "", lang: "json", label: "workflow JSON", cls: "wf-json", minLines: 24,
+      onChange: v => { if (syncing) return; clearTimeout(jsonTimer); jsonTimer = window.setTimeout(() => readJson(v), 500) }})
+    const sync = () => { if (fromJson) return; syncing = true; json.value = JSON.stringify(wf, null, 1); syncing = false }
     const field = (k: "title" | "name" | "description", label: string) => {
       const e = h(k === "description" ? "textarea" : "input", {value: (wf as any)[k] ?? "", "aria-label": k, rows: 2, oninput: () => { (wf as any)[k] = (e as HTMLInputElement).value; sync() }}) as HTMLInputElement
       if (k === "description") e.value = wf.description ?? ""
@@ -265,19 +273,16 @@ export async function editorDialog(wf0: Workflow, ref: WfRef | null) {
           h("button", {onclick: () => { wf.steps.splice(i, 1); sync(); renderSteps() }}, "Remove"))
         stepsBox.append(row)
         if (s.script !== undefined) {
-          const ta = h("textarea", {class: "wf-code", spellcheck: false, rows: Math.min(14, s.script.split("\n").length + 1), oninput: (e: Event) => { s.script = (e.target as HTMLTextAreaElement).value; sync() }}) as HTMLTextAreaElement
-          ta.value = s.script
-          stepsBox.append(ta)
+          const ed = codeEditor({value: s.script, lang: "python", label: `script of step ${s.id}`, cls: "wf-code", minLines: Math.min(14, s.script.split("\n").length + 1), maxHeight: "420px",
+            onChange: v => { s.script = v; sync() }})
+          ed.element.dataset.step = s.id
+          stepsBox.append(ed.element)
         }
       })
       stepsBox.append(h("div", {class: "row"},
         h("button", {onclick: () => { wf.steps.push({id: `s${wf.steps.length + 1}`, label: "Script", script: "# the paillasse API: see Help › Script console\n"}); sync(); renderSteps() }}, "Add a script step"),
         h("button", {onclick: () => { wf.params.push({name: `p${wf.params.length + 1}`, type: "number", default: 0}); sync() }}, "Add a parameter (then edit the JSON)")))
     }
-    json.addEventListener("change", () => {
-      try { wf = JSON.parse(json.value); renderSteps(); msg.textContent = "JSON read"; msg.className = "muted" }
-      catch (e) { msg.textContent = `JSON: ${(e as Error).message}`; msg.className = "warn-text" }
-    })
     sync(); renderSteps()
     const validate = async () => {
       const r = await api("workflows/validate", {workflow: wf})
@@ -290,7 +295,7 @@ export async function editorDialog(wf0: Workflow, ref: WfRef | null) {
       if (ref && ref.folder !== "user" && folder === "user") wf.forked_from = {folder: ref.folder, owner: ref.owner, name: ref.name, version: wf0.version}
       if (await validate() && await saveWorkflow(wf, folder)) close(null)
     }
-    return {body: h("div", {class: "wf-editor"}, h("div", {}, meta, stepsBox), h("div", {}, h("div", {class: "section"}, "File (JSON, schema paillasse-workflow/1)"), json, msg)),
+    return {body: h("div", {class: "wf-editor"}, h("div", {}, meta, stepsBox), h("div", {}, h("div", {class: "section"}, "File (JSON, schema paillasse-workflow/1)"), json.element, msg)),
       foot: [h("button", {onclick: () => close(null)}, "Cancel"), h("button", {"data-action": "wf-check", onclick: validate}, "Validate"),
         ...(app.admin ? [h("button", {onclick: () => save("shared")}, "Save to shared")] : []),
         h("button", {class: "primary", "data-action": "wf-save", onclick: () => save("user")}, ref?.folder === "user" ? "Save as new version" : "Save in my folder")]}
@@ -359,17 +364,11 @@ export const consoleState = {code: EXAMPLES[0][1], apply: true, history: [] as s
 
 export class ConsoleView {
   element: HTMLElement
-  code: HTMLTextAreaElement
+  code: CodeEditor
   out: HTMLElement
   constructor() {
-    this.code = h("textarea", {class: "console-code", spellcheck: false, "aria-label": "script", rows: 12}) as HTMLTextAreaElement
-    this.code.value = consoleState.code
-    this.code.addEventListener("input", () => { consoleState.code = this.code.value })
-    this.code.addEventListener("keydown", e => {
-      e.stopPropagation()
-      if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); this.run() }
-      if (e.key === "Tab") { e.preventDefault(); const s = this.code.selectionStart; this.code.setRangeText("    ", s, this.code.selectionEnd, "end"); consoleState.code = this.code.value }
-    })
+    this.code = codeEditor({value: consoleState.code, lang: "python", label: "script", cls: "console-code", minLines: 10,
+      onChange: v => { consoleState.code = v }, onRun: () => this.run()})
     this.out = h("div", {class: "console-out", "data-status": "console"})
     const ex = h("select", {"aria-label": "examples", onchange: (e: Event) => {
       const i = Number((e.target as HTMLSelectElement).value)
@@ -382,7 +381,7 @@ export class ConsoleView {
         h("label", {class: "check", title: "Changes asked by the script (paillasse.set_attr, exclude, open_window) are applied, each as one undo step"}, apply, " apply changes"),
         h("button", {onclick: () => this.saveAs()}, "Save as workflow…"),
         h("button", {onclick: () => window.dispatchEvent(new CustomEvent("paillasse:help", {detail: "script-console"}))}, "API ?")),
-      this.code, this.out)
+      this.code.element, this.out)
   }
   update() {}
   async run() {
