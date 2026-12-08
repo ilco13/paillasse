@@ -66,18 +66,18 @@ test("every document command has an example here and is undoable", () => {
 
 test("document commands are defined in store.ts only, and nothing else changes the document", () => {
   const root = new URL("../src/", import.meta.url)
-  const files: string[] = []
+  const files: URL[] = []
   const walk = (dir: URL) => {
     for (const f of readdirSync(dir)) {
       const u = new URL(f, dir)
       if (statSync(u).isDirectory()) walk(new URL(f + "/", dir))
-      else if (f.endsWith(".ts")) files.push(u.pathname)
+      else if (f.endsWith(".ts")) files.push(u)
     }
   }
   walk(root)
   for (const f of files) {
     const src = readFileSync(f, "utf8")
-    const rel = f.slice(root.pathname.length)
+    const rel = f.href.slice(root.href.length)
     if (rel !== "store.ts") {
       // a document command's apply takes the draft and the arguments: (d, a) => ...
       const cmd = src.match(/apply\s*:\s*\(\s*\w+\s*(:\s*\w+)?\s*,/)
