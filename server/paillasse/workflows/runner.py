@@ -144,7 +144,10 @@ class Paillasse:
 
     def extract(self, recipe, ids=None, **params):
         """Runs an extraction recipe on the curves it applies to (among `ids` if given, as an
-        extraction window picks them: one per device and file); returns {curve id: value or None}."""
+        extraction window picks them: one per device and file); returns {curve id: value or None}.
+        The recipe is a name (built-in or of the library) or a recipe written as a dict, e.g.
+        {"name": "Id_0", "label": "first point", "needs": {"meas": "Id(Vg)", "secondary": "sat"},
+        "result": "y[0]"}."""
         return _call("extract", recipe=recipe, ids=ids, params=params)
 
     def analyse(self, kind, ids=None, **options):

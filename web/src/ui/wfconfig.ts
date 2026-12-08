@@ -5,9 +5,10 @@
 
 import {api} from "../api.ts"
 import {configure, defaults, newRow, type WfColumn, type WfParam, type WfRef, type Workflow} from "../workflows/engine.ts"
+import {comparisonEditor} from "./compare.ts"
 import {dialog, h} from "./dom.ts"
 
-interface FileInfo { path: string; source?: string; test_plan?: string; release?: string; part?: string; lot?: string; wafers?: string[]; error?: string }
+export interface FileInfo { path: string; source?: string; test_plan?: string; release?: string; part?: string; lot?: string; wafers?: string[]; error?: string }
 
 const KEY = (ref: WfRef) => `paillasse.wfconfig.${ref.folder}/${ref.owner ?? ""}/${ref.name}`
 
@@ -130,7 +131,7 @@ function tableEditor(p: WfParam, rows: Record<string, any>[], files: FileInfo[],
 /** The configuration window. Resolves with the parameters, or null when cancelled. */
 export async function configDialog(wf: Workflow, ref: WfRef, given?: Record<string, any>): Promise<Record<string, any> | null> {
   let files: FileInfo[] = []
-  if (wf.params.some(p => p.type === "files" || p.columns?.some(c => c.type === "files"))) {
+  if (wf.params.some(p => p.type === "files" || p.type === "comparison" || p.columns?.some(c => c.type === "files"))) {
     try { files = (await api("data/files")).files } catch { files = [] }
   }
   let params = configure(wf, given ?? lastConfig(wf, ref) ?? {})
@@ -141,6 +142,11 @@ export async function configDialog(wf: Workflow, ref: WfRef, given?: Record<stri
       if (wf.description) form.append(h("p", {class: "muted"}, wf.description))
       const simple = h("div", {class: "form"})
       for (const p of wf.params) {
+        if (p.type === "comparison") {
+          form.append(h("div", {class: "section"}, p.label ?? p.name), p.help ? h("p", {class: "muted"}, p.help) : "",
+            comparisonEditor(p, params[p.name], files))
+          continue
+        }
         if (p.type === "table") {
           form.append(h("div", {class: "section"}, p.label ?? p.name), p.help ? h("p", {class: "muted"}, p.help) : "",
             tableEditor(p, params[p.name], files, () => {}))
@@ -163,7 +169,11 @@ export async function configDialog(wf: Workflow, ref: WfRef, given?: Record<stri
 export function configSummary(wf: Workflow, params: Record<string, any>): {name: string; label: string; value: string}[] {
   return wf.params.map(p => {
     const v = params[p.name]
-    const value = p.type === "table" ? `${(v ?? []).length} row(s)${(p.columns ?? []).some(c => c.name === "use") ? `, ${(v ?? []).filter((r: any) => r.use !== false).length} in use` : ""}`
+    const c = p.type === "comparison" ? v ?? {} : null
+    const value = c ? `before: ${filesLabel(c.before ?? [])}; after: ${filesLabel(c.after ?? [])}; ${(c.checks ?? []).filter((x: any) => x.use !== false).map((x: any) => x.parameter).join(", ") || "no parameter"}`
+      + `${Object.keys({...c.wafers, ...c.devices}).length ? `; ${Object.keys({...c.wafers, ...c.devices}).length} association(s)` : ""}`
+      + `${(c.skip_wafers ?? []).length + (c.skip_devices ?? []).length ? `; left out: ${[...(c.skip_wafers ?? []), ...(c.skip_devices ?? [])].join(", ")}` : ""}`
+      : p.type === "table" ? `${(v ?? []).length} row(s)${(p.columns ?? []).some(c => c.name === "use") ? `, ${(v ?? []).filter((r: any) => r.use !== false).length} in use` : ""}`
       : p.type === "files" ? filesLabel(v ?? []) : v === null || v === undefined ? "—" : String(v)
     return {name: p.name, label: `${p.label ?? p.name}${p.unit ? ` (${p.unit})` : ""}`, value}
   })

@@ -1,0 +1,94 @@
+{
+ "name": "Vt_maxgm_recipe",
+ "builtin": "Vt_maxgm",
+ "label": "Vt at max gm (linear extrapolation), written as a recipe",
+ "unit": "V",
+ "description": "The built-in Vt_maxgm as a recipe: gm = dId/dVg; the maximum of gm is refined by the parabola through the three points around it; the tangent there crosses Id = 0 at Vg* - Id*/gm*, minus Vd/2. Gives the same values as the built-in without its smoothing option (smooth = 0). No value (nan) when gm is never positive or is largest at the end of the sweep.",
+ "needs": {
+  "meas": "Id(Vg)",
+  "secondary": "lin"
+ },
+ "steps": [
+  {
+   "name": "i",
+   "expr": "abs(y)"
+  },
+  {
+   "name": "gm",
+   "expr": "d(i, x)"
+  },
+  {
+   "name": "k",
+   "expr": "argmax(gm)"
+  },
+  {
+   "name": "inside",
+   "expr": "(k > 0) & (k < n - 1)"
+  },
+  {
+   "name": "km",
+   "expr": "k - 1 if inside else k"
+  },
+  {
+   "name": "kp",
+   "expr": "k + 1 if inside else k"
+  },
+  {
+   "name": "up",
+   "expr": "at(x, km) - x[k]"
+  },
+  {
+   "name": "un",
+   "expr": "at(x, kp) - x[k]"
+  },
+  {
+   "name": "sp",
+   "expr": "(at(gm, km) - gm[k]) / up if inside else 0"
+  },
+  {
+   "name": "sn",
+   "expr": "(at(gm, kp) - gm[k]) / un if inside else 0"
+  },
+  {
+   "name": "a",
+   "expr": "(sn - sp) / (un - up) if inside else 0"
+  },
+  {
+   "name": "b",
+   "expr": "sp - a * up"
+  },
+  {
+   "name": "dx",
+   "expr": "clip(-b / (2 * a), up, un) if a < 0 else 0"
+  },
+  {
+   "name": "xg",
+   "expr": "x[k] + dx"
+  },
+  {
+   "name": "gmax",
+   "expr": "gm[k] + b * dx + a * dx * dx"
+  },
+  {
+   "name": "ig",
+   "expr": "value_at(x, i, xg, 'lin', 'lin')"
+  }
+ ],
+ "result": "xg - ig / gmax - attr('Vd', 0) / 2 if (gm[k] > 0) & (k < n - 1) else nan",
+ "construction": [
+  {
+   "type": "point",
+   "x": "xg",
+   "y": "ig",
+   "label": "max gm"
+  },
+  {
+   "type": "segment",
+   "x": "xg - ig / gmax",
+   "y": "0",
+   "x2": "xg",
+   "y2": "ig",
+   "label": "tangent"
+  }
+ ]
+}

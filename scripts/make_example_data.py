@@ -656,11 +656,15 @@ HTS_FAIL = {"Vt_cc": [(1, 4), (2, 17)], "Ioff": [(1, 9), (2, 3)], "Cmax": [(2, 1
             "R": [(1, 2), (1, 20), (2, 6), (2, 14)]}
 HTS_OPEN_VIA = (2, 14)  # a via chain open after the bake
 HTS_RETEST = (1, 7)  # its Id(Vg) measured open at t168h (probe contact), measured again in a retest file
+# an accidental rename: in the after file of wafer 2 the via chain is written under another name,
+# so its devices only match once the two names are associated in the configuration
+HTS_RENAMED = {2: ("VIA_M1M2_1000", "VIA_M1M2_1k")}
 
 
 def _hts_generate(self, tech, maskset, lot):
     """K2804_HTS_t0.h5, then K2804_HTS_t168h_W01.h5 and _W02.h5 (one file per wafer) and
-    K2804_HTS_t168h_retest.h5 (one device measured again). Same devices on both sides."""
+    K2804_HTS_t168h_retest.h5 (one device measured again). Same devices on both sides, but the
+    via chain of wafer 2 is named VIA_M1M2_1k after the bake (HTS_RENAMED)."""
     rng = np.random.default_rng(self.seed + 168)  # its own stream: the other files do not change
     dies = die_grid(maskset)
     folder = self.out / tech / maskset
@@ -711,9 +715,9 @@ def _hts_generate(self, tech, maskset, lot):
         _ds(g, "V", np.tile(v_cv, 2), "V")
         _ds(g, "C", np.concatenate(cs), "F")
 
-    def write_via(gd, r, date):
-        g = gd.create_group("VIA_M1M2_1000")
-        _attrs(g, meas="R", device="VIA_M1M2_1000", type="VIACHAIN", vias=1000, T=25.0, date=date)
+    def write_via(gd, r, date, name="VIA_M1M2_1000"):
+        g = gd.create_group(name)
+        _attrs(g, meas="R", device=name, type="VIACHAIN", vias=1000, T=25.0, date=date)
         _ds(g, "I", i_r, "A")
         _ds(g, "V", r * i_r * (1 + 0.0005 * rng.standard_normal(i_r.size)), "V")
 
@@ -742,7 +746,7 @@ def _hts_generate(self, tech, maskset, lot):
                 ga = die_group(after[w], w, ix, iy)
                 write_mos(ga, p1, "2026-11-28", leak, open_=(w, d) == HTS_RETEST)
                 write_cap(ga, cox0 * (1 + c_pct / 100), vfb, "2026-11-28")
-                write_via(ga, r1, "2026-11-28")
+                write_via(ga, r1, "2026-11-28", HTS_RENAMED.get(w, ("", "VIA_M1M2_1000"))[1])
                 if (w, d) == HTS_RETEST:
                     write_mos(die_group(retest, w, ix, iy), p1, "2026-11-29", leak)
                 t_0 = recipe_truth(p0, vds[0], vds[-1], 1.1, 1.0, 0.1)
@@ -751,7 +755,8 @@ def _hts_generate(self, tech, maskset, lot):
                     "Vt_cc_pct": 100 * (t_1["Vt_cc"] - t_0["Vt_cc"]) / abs(t_0["Vt_cc"]),
                     "Ioff_dec": math.log10((t_1["Ioff"] + leak) / t_0["Ioff"]),
                     "Cmax_pct": c_pct, "R_pct": 100 * (r1 / r0 - 1), "fails": fl + (["R"] if (w, d) == HTS_OPEN_VIA and "R" not in fl else []),
-                    "retest": (w, d) == HTS_RETEST, "open_via": (w, d) == HTS_OPEN_VIA}
+                    "retest": (w, d) == HTS_RETEST, "open_via": (w, d) == HTS_OPEN_VIA,
+                    "renamed_after": dict([HTS_RENAMED[w]]) if w in HTS_RENAMED else {}}
     finally:
         for f in [t0, retest, *after.values()]:
             f.close()

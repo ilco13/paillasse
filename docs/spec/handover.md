@@ -54,7 +54,7 @@ mockup-only branch elsewhere (`if local: …`).
 | `workspace/store.py` | `WorkspaceManager` (list, create, open, close, write-back), `Handle` (curves, state, history, sync), `check_name` | `test_workspace.py`, `test_api.py` |
 | `analysis/extract.py` | built-in recipes (Vt, SS, Ion, gm, breakdown…), `detect_event`, `RECIPES`, `CRITERIA` | `test_extraction.py`, `test_extract_menus.py`, `test_vectorised.py` |
 | `analysis/interp.py` | `value_at`, `x_at`, `end_line`, extrapolation rules (kind, distance) | `test_interp_rules.py` |
-| `analysis/recipes.py` | user recipes as data: AST-checked expression language (no eval), `needs_of`, store | `test_recipes.py` |
+| `analysis/recipes.py` | user recipes as data: AST-checked expression language (no eval), `needs_of`, store; `recipes_builtin/`: the built-ins written as recipes (examples, checked against the code) | `test_recipes.py` |
 | `analysis/stats.py`, `tddb.py`, `em.py`, `degradation.py`, `nvm.py`, `jedec.py`, `cleaning.py` | analyses | `test_reliability.py`, `test_tddb.py`, `test_stats_quality.py`, `test_cleaning.py` |
 | `workflows/library.py`, `validate.py`, `schema.json`, `reference/` | workflow library (versions immutable, fork) | `test_workflows.py`, `test_hts_workflow.py` |
 | `workflows/sandbox.py` + `runner.py` | user scripts in a child process | `test_workflows.py` |
@@ -143,7 +143,7 @@ the generator, the tests tell you which numbers moved.
 | Edit database: rules and manual values per level (`database.md`) | `ui/database.ts`, `data.ts` (`effAttrs`) | — | e2e 7b |
 | TDDB: CVS/CCS/ramps, per-lot offsets, statuses (initial, censored, jump, fuse), temperatures (Arrhenius Ea) and areas (Poisson, per device), JEDEC (`tddb.md`, `jedec.md`) | `ui/tddb.ts` | `analysis/tddb.py`, `stats.py` (`LifeData.temp`/`zo`, `ls_nll(zo=…)`), `jedec.py` | `test_tddb.py`, `test_reliability.py`, e2e 7, 10 |
 | EM, HCI/BTI degradation, NVM (`em.md`, `degradation.md`, `nvm.md`) | `ui/reliability.ts` | `analysis/em.py`, `degradation.py`, `nvm.py` | `test_reliability.py`, e2e 7c |
-| Workflows, script console, HTS / stress voiding (`workflows.md`, `script-console.md`, `hts.md`) | `ui/workflows.ts`, `wfconfig.ts`, `code.ts`, `workflows/engine.ts` | `workflows/*` | `test_workflows.py`, `test_hts_workflow.py`, e2e 7d–7e |
+| Workflows, script console, HTS / stress voiding with the before/after comparison (`workflows.md`, `script-console.md`, `hts.md`) | `ui/workflows.ts`, `wfconfig.ts`, `compare.ts`, `code.ts`, `workflows/engine.ts`, `workflows/compare.ts` | `workflows/*` | `test_workflows.py`, `test_hts_workflow.py`, e2e 7d–7e |
 | Report: PowerPoint, graphs to PowerPoint, SVG/PNG/clipboard, Excel data (`report.md`) | `ui/commands.ts`, `ui/picture.ts`, `xlsx.ts`, `graphTables` | `report/pptx_report.py` | `xlsx.test.ts`, `build.test.ts`, e2e 7f–7g, 8 |
 | Workspaces: create, open, read-only, private, upload/download, leases (`workspaces.md`) | `ui/workspaces.ts`, `api.ts` | `workspace/store.py`, `app.py` | `test_workspace.py`, `test_api.py`, e2e 1, 8, 9 |
 | Undo/redo, history kept across reopen | `history.ts`, `draft.ts`, `store.ts` | `store.py` (history table) | `undo.test.ts`, `draft.test.ts`, e2e 8 |

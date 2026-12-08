@@ -165,6 +165,25 @@ def create_app(cfg: Config, proxy_secret: str | None, web_dist: Path | None = No
         """Every HDF5 file (examples and data folder) with what it holds."""
         return {"files": infra.data.files(), "upload_limit_mb": int(cfg.server.get("upload_limit_mb", 200))}
 
+    @app.post("/api/data/devices")
+    async def data_devices(request: Request):
+        """The devices of the chosen files (attributes only, no curve read): to compare files."""
+        b = await request.json()
+        paths = b.get("files") if isinstance(b, dict) else None
+        if not isinstance(paths, list) or not all(isinstance(p, str) for p in paths):
+            raise HTTPException(400, "files: a list of file paths")
+        if len(paths) > 200:
+            raise HTTPException(400, "at most 200 files at once")
+        try:
+            files = await run_in_threadpool(infra.data.devices, paths)
+        except KeyError as e:
+            raise HTTPException(404, str(e).strip("'"))
+        # each measurement's x and y arrays, and the name of its sub-curves (Vd steps): to name a point of a curve
+        types = cfg.config_json("hdf5_mapping.json").get("measurement_types", {})
+        used = {d["meas"] for f in files.values() for d in f["devices"]}
+        meas = {m: {"x": t["x"], "y": t["y"][0], "secondary": (t.get("secondary") or {}).get("name")} for m, t in types.items() if m in used}
+        return {"files": files, "measurements": meas}
+
     @app.post("/api/data/upload")
     async def data_upload(request: Request, files: list[UploadFile] = File(...)):
         """Add HDF5 files to the data folder (uploads/<user>/). Each file is checked first."""
@@ -576,9 +595,12 @@ def create_app(cfg: Config, proxy_secret: str | None, web_dist: Path | None = No
                     raise ValueError(f"no curve {a['id']}")
                 return {k: v.tolist() for k, v in c[0]["arrays"].items()}
             if method == "extract":
-                if a["recipe"] not in extract.RECIPES and a["recipe"] not in mine:
+                if isinstance(a["recipe"], dict):  # a recipe written in the script (checked like a library recipe)
+                    recipe = recipes_mod.compile_recipe(a["recipe"], extract.RECIPES)
+                elif a["recipe"] not in extract.RECIPES and a["recipe"] not in mine:
                     raise ValueError(f"unknown recipe {a['recipe']} (recipes: {', '.join([*extract.RECIPES, *mine])})")
-                recipe = a["recipe"] if a["recipe"] in extract.RECIPES else recipes_mod.compile_recipe(mine[a["recipe"]], extract.RECIPES)
+                else:
+                    recipe = a["recipe"] if a["recipe"] in extract.RECIPES else recipes_mod.compile_recipe(mine[a["recipe"]], extract.RECIPES)
                 # among the given curves (or all), those the recipe runs on, as in an extraction window
                 sel = extract.recipe_curves(recipe, [metas[i] for i in (a.get("ids") or ids) if i in metas], a.get("params"))
                 return {c["id"]: extract.run_any(recipe, c, a.get("params") or None).to_dict()["value"]

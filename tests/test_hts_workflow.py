@@ -55,9 +55,17 @@ def loaded(client, files):
     return s, r.json()["curves"]
 
 
-def run(client, s, curves, checks, **params):
+RENAME = {"VIA_M1M2_1k": "VIA_M1M2_1000"}  # the via chain of wafer 2, renamed by mistake after the bake
+
+
+def comparison(**kw):
+    """The default configuration with the rename associated, changed by kw."""
+    return {**WF["params"][0]["default"], "devices": dict(RENAME), **kw}
+
+
+def run(client, s, curves, compare, **params):
     out = client.post(f"/api/ws/{s}/script", json={"code": SCRIPT, "ids": [c["id"] for c in curves],
-                                                  "params": {"checks": checks, **params}}, headers=H).json()
+                                                  "params": {"compare": compare, **params}}, headers=H).json()
     return out
 
 
@@ -72,24 +80,53 @@ def key(truth_key, param):
 
 def test_the_workflow_and_its_configuration_are_valid():
     assert validate(WF) == []
-    table = WF["params"][0]
-    assert table["type"] == "table" and [c["type"] for c in table["columns"]] == ["boolean", "choice", "files", "files", "choice", "number"]
-    assert {r["parameter"]: (r["operation"], r["criterion"]) for r in table["default"]} == \
+    cmp = WF["params"][0]
+    assert cmp["type"] == "comparison" and WF["inputs"][0]["from_param"] == "compare"
+    d = cmp["default"]
+    assert d["before"] == BEFORE and d["after"] == AFTER
+    assert {r["parameter"]: (r["operation"], r["criterion"]) for r in d["checks"]} == \
         {"Vt_cc": ("% variation", 10), "Ioff": ("decades", 2), "Cmax": ("% variation", 10), "R": ("% variation", 10)}
     bad = copy.deepcopy(WF)
-    bad["params"][0]["default"][0]["criterion"] = "ten"
-    bad["params"][0]["default"][0]["before"] = "t0.h5"
-    bad["params"][0]["columns"].append({"name": "use", "type": "choice"})
+    b = bad["params"][0]["default"]
+    b["before"] = "t0.h5"
+    b["devices"] = {"A": "X", "B": "X"}
+    b["checks"][0]["criterion"] = "ten"
+    b["checks"][1]["operation"] = "ratio"
+    b["checks"][2]["parameter"] = "Id[0]"
+    b["checks"].append(dict(b["checks"][3]))
+    b["checks"].append({"parameter": "Id_0", "point": {"meas": "Id(Vg)", "mode": "index", "at": 0.5}})
+    b["checks"].append({"parameter": "Id_1", "point": {"meas": "Id(Vg)", "mode": "first"}})
+    b["oops"] = 1
     bad["inputs"][0]["from_param"] = "plots"
     errs = "\n".join(validate(bad))
-    for e in ["row 1 'criterion': must be a number", "row 1 'before': must be a list of file paths", "column 'use' twice",
-              "column 'use' is a choice without choices", "'plots', which holds no files"]:
-        assert e in errs
+    for e in ["'before' must be a list of texts", "two after names are associated with the same before name",
+              "parameter 1: 'criterion' must be a number", "parameter 2: 'operation' is one of % variation, decades",
+              "parameter 3: 'parameter' must be a name", "the parameter 'R' is there twice",
+              "parameter 6: 'point.at' must be a number (an integer index", "parameter 7: 'point' needs meas and mode",
+              "unknown key oops", "'plots', which holds no files"]:
+        assert e in errs, e
     bad = copy.deepcopy(WF)
     bad["inputs"][0]["from_param"] = "nope"
     bad["params"][1]["columns"] = [{"name": "x", "type": "number"}]
     errs = "\n".join(validate(bad))
     assert "'nope', which is not declared" in errs and "'group' has columns but is not a table" in errs
+
+
+def test_the_devices_of_files_without_loading_them(client):
+    r = client.post("/api/data/devices", json={"files": BEFORE + AFTER}, headers=H)
+    assert r.status_code == 200, r.text
+    f = r.json()["files"]
+    assert r.json()["measurements"] == {"Id(Vg)": {"x": "Vg", "y": "Id", "secondary": "Vd"}, "C(V)": {"x": "V", "y": "C", "secondary": "f"},
+                                        "R": {"x": "I", "y": "V", "secondary": None}}
+    assert [len(f[p]["devices"]) for p in BEFORE + AFTER] == [3 * 58, 3 * 29, 3 * 29, 1]
+    assert all(v["lot"] == "K2804" for v in f.values())
+    names = lambda p: {(d["device"], d["meas"]) for d in f[p]["devices"]}
+    assert names(BEFORE[0]) == names(AFTER[0]) == {("NMOS_W1_L0.1", "Id(Vg)"), ("MOSCAP_100x100", "C(V)"), ("VIA_M1M2_1000", "R")}
+    assert names(AFTER[1]) == {("NMOS_W1_L0.1", "Id(Vg)"), ("MOSCAP_100x100", "C(V)"), ("VIA_M1M2_1k", "R")}
+    d = f[AFTER[2]]["devices"][0]
+    assert d == {"wafer": 1, "die": d["die"], "device": "NMOS_W1_L0.1", "meas": "Id(Vg)", "date": "2026-11-29"}
+    assert client.post("/api/data/devices", json={"files": ["examples/nope.h5"]}, headers=H).status_code == 404
+    assert client.post("/api/data/devices", json={"files": "x"}, headers=H).status_code == 400
 
 
 def test_example_files_and_extraction_per_file(client):
@@ -104,9 +141,10 @@ def test_example_files_and_extraction_per_file(client):
 
 def test_every_change_and_verdict_matches_the_truth(client, hts):
     s, curves = loaded(client, BEFORE + AFTER)
-    out = run(client, s, curves, WF["params"][0]["default"])
+    out = run(client, s, curves, comparison())
     assert out["ok"], out["error"]
     vals = db_values(out)
+    assert all(t["renamed_after"] == ({"VIA_M1M2_1000": "VIA_M1M2_1k"} if "/W02/" in tk else {}) for tk, t in hts.items())
     for tk, t in hts.items():
         for p in DEVICE:
             v = vals[key(tk, p)]
@@ -140,12 +178,13 @@ def test_every_change_and_verdict_matches_the_truth(client, hts):
     assert wins[2]["graph"]["marks"][0] == {"kind": "hline", "value": 2.0, "label": "+2 dec", "criterion": True}
     # tags of an earlier run are removed first (a rerun on other files leaves no stale curves)
     assert [c["cmd"] for c in out["commands"]].count("curves.untag") == 4
+    # the association used, with the curves it matched (the 29 via chains of wafer 2)
+    assert out["tables"][2]["rows"] == [{"kind": "device", "after": "VIA_M1M2_1k", "before": "VIA_M1M2_1000", "curves": 29}]
 
 
 def test_without_the_retest_file_the_open_device_is_flagged(client, hts):
     s, curves = loaded(client, BEFORE + AFTER[:2])
-    rows = [dict(r, after=AFTER[:2]) for r in WF["params"][0]["default"]]
-    out = run(client, s, curves, rows, plots="box plot")
+    out = run(client, s, curves, comparison(after=AFTER[:2]), plots="box plot")
     assert out["ok"], out["error"]
     retest = next(tk for tk, t in hts.items() if t["retest"])
     v = db_values(out)[key(retest, "Ioff")]
@@ -158,8 +197,8 @@ def test_without_the_retest_file_the_open_device_is_flagged(client, hts):
 
 def test_one_wafer_after_and_unticked_rows(client):
     s, curves = loaded(client, BEFORE + AFTER[:1])
-    rows = [dict(r, after=AFTER[:1], use=r["parameter"] in ("Cmax", "R")) for r in WF["params"][0]["default"]]
-    out = run(client, s, curves, rows, plots="distribution", group="wafer")
+    checks = [dict(r, use=r["parameter"] in ("Cmax", "R")) for r in comparison()["checks"]]
+    out = run(client, s, curves, comparison(after=AFTER[:1], checks=checks), plots="distribution", group="wafer")
     assert out["ok"], out["error"]
     summary = {r["parameter"]: r for r in out["tables"][0]["rows"]}
     assert set(summary) == {"Cmax", "R"}
@@ -169,16 +208,86 @@ def test_one_wafer_after_and_unticked_rows(client):
     assert why == {"not measured after"}
 
 
+def test_a_renamed_device_left_unassociated_is_missing_on_both_sides(client, hts):
+    s, curves = loaded(client, BEFORE + AFTER)
+    out = run(client, s, curves, comparison(devices={}))
+    assert out["ok"], out["error"]
+    summary = {r["parameter"]: r for r in out["tables"][0]["rows"]}
+    # wafer 2: 29 via chains measured before only (VIA_M1M2_1000), 29 after only (VIA_M1M2_1k)
+    assert summary["R"]["devices"] == 87 and summary["R"]["missing"] == 58 and summary["R"]["pass"] + summary["R"]["fail"] == 29
+    why = {}
+    for r in out["tables"][1]["rows"]:
+        if r["parameter"] == "R" and r["status"] == "missing":
+            why.setdefault(r["why"], set()).add(r["device"].rsplit("/", 1)[1])
+    assert why == {"not measured after": {"VIA_M1M2_1000"}, "not measured before": {"VIA_M1M2_1k"}}
+    assert all(summary[p]["missing"] == 0 for p in ("Vt_cc", "Ioff", "Cmax"))
+    assert len(out["tables"]) == 2  # no association used
+
+
+def test_wafers_associated_and_left_out(client):
+    s, curves = loaded(client, BEFORE + AFTER[:1])
+    # the after file of wafer 1 taken as wafer 2 (a scribe read wrong): wafer 1 before has no after
+    no_cmax = [dict(r, use=r["parameter"] != "Cmax") for r in comparison()["checks"]]
+    out = run(client, s, curves, comparison(after=AFTER[:1], wafers={"K2804/W1": "K2804/W2"}, devices={}, skip_devices=["MOSCAP_100x100"]))
+    assert not out["ok"] and "Cmax: no curve of the chosen devices" in out["error"]  # its only device is left out
+    out = run(client, s, curves, comparison(after=AFTER[:1], wafers={"K2804/W1": "K2804/W2"}, devices={}, skip_devices=["MOSCAP_100x100"],
+                                            checks=no_cmax))
+    assert out["ok"], out["error"]
+    summary = {r["parameter"]: r for r in out["tables"][0]["rows"]}
+    assert set(summary) == {"Vt_cc", "Ioff", "R"}
+    assert summary["R"]["devices"] == 58 and summary["R"]["missing"] == 29
+    assert {r["device"].split("/")[1] for r in out["tables"][1]["rows"] if r["why"] == "not measured after"} == {"W1"}
+    assert out["tables"][2]["rows"] == [{"kind": "wafer", "after": "K2804/W1", "before": "K2804/W2", "curves": 29 * 3}]
+    # left out: a wafer (before name)
+    out = run(client, s, curves, comparison(after=AFTER[:1], devices={}, skip_wafers=["K2804/W2"]))
+    assert out["ok"], out["error"]
+    # wafer 1 only; without the retest file, the device measured open after has no Vt
+    assert {r["parameter"]: (r["devices"], r["missing"]) for r in out["tables"][0]["rows"]} == \
+        {"Vt_cc": (29, 1), "Ioff": (29, 0), "Cmax": (29, 0), "R": (29, 0)}
+
+
+def test_points_of_curves(client):
+    import h5py
+    import numpy as np
+    s, curves = loaded(client, BEFORE + AFTER)
+    pt = lambda name, meas, mode, at, sec=None, op="% variation": {"use": True, "parameter": name, "operation": op, "criterion": 10,
+                                                                     "point": {"meas": meas, "mode": mode, "at": at, "secondary": sec}}
+    checks = [pt("Id_0", "Id(Vg)", "index", 0, "sat", "decades"), pt("Id_last", "Id(Vg)", "index", -1, "lin"),
+              pt("Id_at_Vg1p1", "Id(Vg)", "value_at", 1.1, "sat"), pt("Vg_at_1e_7", "Id(Vg)", "x_at", 1e-7, "lin"),
+              pt("V_0", "R", "index", 0)]
+    out = run(client, s, curves, comparison(checks=checks))
+    assert out["ok"], out["error"]
+    vals = db_values(out)
+    summary = {r["parameter"]: r for r in out["tables"][0]["rows"]}
+    assert all(summary[c["parameter"]]["devices"] == 58 for c in checks)
+    root = Path(__file__).resolve().parents[1] / "examples" / "hdf5" / "T28LP" / "M28A"
+    with h5py.File(root / "K2804_HTS_t0.h5") as f:
+        g = f["W01/X+0Y+0/NMOS_W1_L0.1"]
+        vg, vd, i = g["Vg"][()], g["Vd"][()], g["Id"][()]
+        v = f["W01/X+0Y+0/VIA_M1M2_1000/V"][()]
+    k = "K2804/W1/X+0Y+0/NMOS_W1_L0.1"
+    sat, lin = vd == vd.max(), vd == vd.min()
+    assert vals[k]["HTS_Id_0_before"] == pytest.approx(float(i[sat][0]), rel=1e-6)
+    assert vals[k]["HTS_Id_last_before"] == pytest.approx(float(i[lin][-1]), rel=1e-6)
+    assert vals[k]["HTS_Id_at_Vg1p1_before"] == pytest.approx(float(i[sat][list(vg[sat]).index(1.1) if 1.1 in vg[sat] else -1]), rel=1e-3)
+    j = int(np.argmax(i[lin] > 1e-7))  # x at Id = 100 nA: between the two points around the crossing
+    assert vg[lin][j - 1] <= vals[k]["HTS_Vg_at_1e_7_before"] <= vg[lin][j]
+    assert vals["K2804/W1/X+0Y+0/VIA_M1M2_1000"]["HTS_V_0_before"] == pytest.approx(float(v[0]), rel=1e-6)
+    # a point recipe that does not apply (no such measurement) is explained
+    out = run(client, s, curves, comparison(checks=[pt("X_0", "I(t)", "index", 0)]))
+    assert not out["ok"] and "X_0: no curve of the chosen devices gives this parameter" in out["error"]
+
+
 @pytest.mark.parametrize("change, error", [
-    (lambda r: r.update(before=[]), "choose the before and the after file(s)"),
-    (lambda r: r.update(after=r["after"] + r["before"]), "is both a before and an after file"),
-    (lambda r: r.update(before=["examples/T28LP/M28A/K2801_EM_r1.h5"]), "no curves loaded from the before file(s)"),
+    (lambda c: c.update(before=[]), "choose the before and the after file(s)"),
+    (lambda c: c.update(after=c["after"] + c["before"]), "is both a before and an after file"),
+    (lambda c: c.update(before=["examples/T28LP/M28A/K2801_EM_r1.h5"]), "no curves loaded from the before file(s)"),
 ])
 def test_configuration_mistakes_are_explained(client, change, error):
     s, curves = loaded(client, BEFORE + AFTER)
-    rows = copy.deepcopy(WF["params"][0]["default"])
-    change(rows[1])
-    out = run(client, s, curves, rows)
-    assert not out["ok"] and error in out["error"] and "row 2 (Ioff)" in out["error"], out["error"]
-    out = run(client, s, curves, [dict(r, use=False) for r in rows])
+    c = copy.deepcopy(comparison())
+    change(c)
+    out = run(client, s, curves, c)
+    assert not out["ok"] and error in out["error"], out["error"]
+    out = run(client, s, curves, comparison(checks=[dict(r, use=False) for r in comparison()["checks"]]))
     assert not out["ok"] and "no parameter is ticked" in out["error"]

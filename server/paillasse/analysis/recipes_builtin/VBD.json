@@ -1,0 +1,33 @@
+{
+ "name": "VBD_recipe",
+ "builtin": "VBD",
+ "label": "Ramp breakdown voltage, written as a recipe",
+ "unit": "V",
+ "description": "The built-in VBD as a recipe: the first of two events on |I| along the ramp, a jump of 10× held for 2 points or the compliance level (1 mA). event(..., nan) gives nan when there is none, and min() keeps the earliest. Gives the same values as the built-in.",
+ "needs": {
+  "meas": "I(V) ramp"
+ },
+ "params": {
+  "ratio": 10,
+  "compliance": 0.001
+ },
+ "steps": [
+  {
+   "name": "jump",
+   "expr": "event(x, y, 'jump_up', ratio, 'first', 'event', nan)"
+  },
+  {
+   "name": "comp",
+   "expr": "event(x, y, 'compliance', compliance, 'first', 'event', nan)"
+  }
+ ],
+ "result": "min(jump, comp)",
+ "construction": [
+  {
+   "type": "point",
+   "x": "min(jump, comp)",
+   "y": "value_at(x, abs(y), min(jump, comp), 'lin', 'lin')",
+   "label": "breakdown"
+  }
+ ]
+}

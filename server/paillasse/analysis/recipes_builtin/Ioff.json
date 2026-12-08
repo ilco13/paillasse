@@ -1,0 +1,29 @@
+{
+ "name": "Ioff_recipe",
+ "builtin": "Ioff",
+ "label": "Ioff at Vg = 0, Vd = Vdd, written as a recipe",
+ "unit": "A",
+ "description": "The built-in Ioff as a recipe: |Id| at Vg = vg_off (0 V) on the highest-Vd curve. Gives the same values as the built-in.",
+ "needs": {
+  "meas": "Id(Vg)",
+  "secondary": "sat"
+ },
+ "params": {
+  "vg_off": 0.0
+ },
+ "steps": [
+  {
+   "name": "i",
+   "expr": "abs(y)"
+  }
+ ],
+ "result": "value_at(x, i, vg_off)",
+ "construction": [
+  {
+   "type": "point",
+   "x": "vg_off",
+   "y": "value_at(x, i, vg_off)",
+   "label": "Ioff"
+  }
+ ]
+}

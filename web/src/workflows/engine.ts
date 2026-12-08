@@ -16,8 +16,33 @@ import {newTddbWin} from "../ui/tddb.ts"
 export interface WfInput { name: string; kind: "load"; label?: string; needs?: {test_plan?: string; meas?: string[]; fields?: string[]}; example?: any; from_param?: string }
 export interface WfColumn { name: string; type: "number" | "text" | "boolean" | "choice" | "files"; label?: string; unit?: string; default?: any; choices?: any[] }
 /** A parameter of the configuration window: files are HDF5 paths picked from the data folders,
- * a table has rows of values (one per column). */
-export interface WfParam { name: string; type: "number" | "text" | "boolean" | "choice" | "files" | "table"; label?: string; unit?: string; help?: string; default?: any; choices?: any[]; columns?: WfColumn[] }
+ * a table has rows of values (one per column), a comparison is a Comparison. */
+export interface WfParam { name: string; type: "number" | "text" | "boolean" | "choice" | "files" | "table" | "comparison"; label?: string; unit?: string; help?: string; default?: any; choices?: any[]; columns?: WfColumn[] }
+/** A parameter to compare: a recipe by name, or a point of a curve (y[at], y at x = at, x at y = at). */
+export interface CompareCheck { use: boolean; parameter: string; operation: "% variation" | "decades"; criterion: number
+  point?: {meas: string; mode: "index" | "value_at" | "x_at"; at: number; secondary: "lin" | "sat" | null} }
+/** The value of a comparison parameter: before and after files; associations of a wafer
+ * (lot/W<n>) or a device name of the after files with the one of the before files; wafers and
+ * device names (before names) left out; the parameters. */
+export interface Comparison { before: string[]; after: string[]; wafers: Record<string, string>; devices: Record<string, string>
+  skip_wafers: string[]; skip_devices: string[]; checks: CompareCheck[] }
+
+export function emptyComparison(): Comparison {
+  return {before: [], after: [], wafers: {}, devices: {}, skip_wafers: [], skip_devices: [], checks: []}
+}
+
+/** A comparison with every key, from a saved or given value (unknown keys and wrong types dropped). */
+export function asComparison(v: any): Comparison {
+  const out = emptyComparison()
+  if (!v || typeof v !== "object") return out
+  const texts = (x: any) => Array.isArray(x) ? x.filter(s => typeof s === "string") : []
+  const map = (x: any) => x && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).filter(([, b]) => typeof b === "string" && b)) as Record<string, string> : {}
+  return {before: texts(v.before), after: texts(v.after), wafers: map(v.wafers), devices: map(v.devices),
+    skip_wafers: texts(v.skip_wafers), skip_devices: texts(v.skip_devices),
+    checks: Array.isArray(v.checks) ? v.checks.filter((c: any) => c && typeof c === "object" && typeof c.parameter === "string").map((c: any) => ({
+      use: c.use !== false, parameter: c.parameter, operation: c.operation === "decades" ? "decades" : "% variation",
+      criterion: typeof c.criterion === "number" ? c.criterion : 10, ...(c.point ? {point: structuredClone(c.point)} : {})})) : out.checks}
+}
 export interface WfStep { id: string; label?: string; cmd?: string; args?: any; script?: string; enabled?: boolean }
 export interface WfAdapt { kind: "field_alias" | "skip_if_empty" | "param_from_data"; field?: string; alternatives?: string[]; step?: string; param?: string; expr?: string; note?: string }
 export interface Workflow {
@@ -89,6 +114,7 @@ export function renameField(v: any, from: string, to: string): any {
 
 /** The value of a parameter or table column that gives none. */
 export function emptyValue(p: WfParam | WfColumn): any {
+  if (p.type === "comparison") return asComparison("default" in p ? p.default : null)
   if ("default" in p && p.default !== undefined) return structuredClone(p.default)
   return p.type === "number" ? 0 : p.type === "boolean" ? false : p.type === "choice" ? p.choices?.[0] : p.type === "files" || p.type === "table" ? [] : ""
 }
@@ -110,7 +136,8 @@ export function configure(wf: Workflow, given: Record<string, any> = {}): Record
     if (!(p.name in given)) continue
     const v = given[p.name]
     out[p.name] = p.type === "table" ? (Array.isArray(v) ? v.filter(r => r && typeof r === "object").map(r => newRow(p, r)) : out[p.name])
-      : p.type === "files" ? (Array.isArray(v) ? v.filter(x => typeof x === "string") : out[p.name]) : v
+      : p.type === "files" ? (Array.isArray(v) ? v.filter(x => typeof x === "string") : out[p.name])
+      : p.type === "comparison" ? (v && typeof v === "object" ? asComparison(v) : out[p.name]) : v
   }
   return out
 }
@@ -122,6 +149,7 @@ export function paramFiles(wf: Workflow, params: Record<string, any>, name: stri
   const v = params[name]
   const out: string[] = []
   if (p.type === "files") out.push(...(v ?? []))
+  if (p.type === "comparison") out.push(...(v?.before ?? []), ...(v?.after ?? []))
   if (p.type === "table") for (const r of v ?? []) for (const c of p.columns ?? []) if (c.type === "files") out.push(...(r[c.name] ?? []))
   return [...new Set(out)]
 }

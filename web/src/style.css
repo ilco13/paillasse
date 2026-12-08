@@ -228,6 +228,13 @@ kbd { font-family: var(--mono); font-size: 11px; border: 1px solid var(--line); 
 .wf-ptable td input.num { width: 70px; }
 .wf-ptable tr.wf-all td { background: var(--hover); }
 .wf-config-summary td:first-child { color: var(--muted); padding-right: 12px; }
+.cmp { display: grid; gap: 4px; }
+.cmp-files { display: flex; gap: 16px; flex-wrap: wrap; }
+.cmp-table td { vertical-align: middle; }
+.cmp-table td input.num { width: 70px; }
+.cmp-table tr.cmp-orphan td { background: var(--hover); }
+.cmp-table tr.warn td { color: var(--warn); }
+.cmp-point { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-top: 4px; }
 .fp-btn { max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
 .fp-btn.empty { border-color: var(--err); color: var(--err); }
 .fp-btn.warn { border-color: #D55E00; }

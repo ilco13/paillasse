@@ -2,9 +2,9 @@
  "schema": "paillasse-workflow/1",
  "name": "hts-stress-voiding",
  "title": "HTS / Stress Voiding (before and after bake)",
- "version": 1,
+ "version": 2,
  "author": "Paillasse",
- "description": "Compares the same devices measured before (t0) and after a high-temperature storage or bake (for example 168 h at 250 °C). For each parameter: the files measured before and after, the difference (% variation or decades) and the criterion. Each device gets its change and pass or fail in Edit database (columns HTS_<parameter>, HTS_<parameter>_status, HTS_status); box plots and distributions of the changes open with the criterion drawn; a table lists the devices out of criterion.",
+ "description": "Compares the same devices measured before (t0) and after a high-temperature storage or bake (for example 168 h at 250 °C). Choose the before and the after HDF5 files; the devices common to both are listed, and a wafer or a device renamed by mistake on one side can be associated with its name on the other. Then the parameters measured on these devices: extractions (Vt, Ioff, Cmax, R, ...) or a point of a curve (Id[0], the value at a given x), each with its difference (% variation or decades) and criterion. Each device gets its change and pass or fail in Edit database (columns HTS_<parameter>, HTS_<parameter>_status, HTS_status); box plots and distributions of the changes open with the criterion drawn; a table lists the devices out of criterion.",
  "tags": [
   "reliability",
   "HTS",
@@ -16,120 +16,55 @@
    "name": "data",
    "kind": "load",
    "label": "The before and after files chosen in the configuration",
-   "from_param": "checks"
+   "from_param": "compare"
   }
  ],
  "params": [
   {
-   "name": "checks",
-   "type": "table",
-   "label": "Parameters to compare",
-   "help": "One row per parameter. Before and After: the HDF5 file(s) of each measurement (a set written as several files, or a retest file, is chosen whole). When a device is in several files of one side, its latest measurement is used.",
-   "columns": [
-    {
-     "name": "use",
-     "type": "boolean",
-     "label": "Use",
-     "default": true
-    },
-    {
-     "name": "parameter",
-     "type": "choice",
-     "label": "Parameter",
-     "choices": [
-      "Vt_cc",
-      "Vt_maxgm",
-      "SS",
-      "Ion",
-      "Ioff",
-      "Cmax",
-      "R"
-     ]
-    },
-    {
-     "name": "before",
-     "type": "files",
-     "label": "Before (t0)"
-    },
-    {
-     "name": "after",
-     "type": "files",
-     "label": "After (stress)"
-    },
-    {
-     "name": "operation",
-     "type": "choice",
-     "label": "Difference",
-     "choices": [
-      "% variation",
-      "decades"
-     ]
-    },
-    {
-     "name": "criterion",
-     "type": "number",
-     "label": "Criterion (±)",
-     "default": 10
-    }
-   ],
-   "default": [
-    {
-     "use": true,
-     "parameter": "Vt_cc",
-     "before": [
-      "examples/T28LP/M28A/K2804_HTS_t0.h5"
-     ],
-     "after": [
-      "examples/T28LP/M28A/K2804_HTS_t168h_W01.h5",
-      "examples/T28LP/M28A/K2804_HTS_t168h_W02.h5",
-      "examples/T28LP/M28A/K2804_HTS_t168h_retest.h5"
-     ],
-     "operation": "% variation",
-     "criterion": 10
-    },
-    {
-     "use": true,
-     "parameter": "Ioff",
-     "before": [
-      "examples/T28LP/M28A/K2804_HTS_t0.h5"
-     ],
-     "after": [
-      "examples/T28LP/M28A/K2804_HTS_t168h_W01.h5",
-      "examples/T28LP/M28A/K2804_HTS_t168h_W02.h5",
-      "examples/T28LP/M28A/K2804_HTS_t168h_retest.h5"
-     ],
-     "operation": "decades",
-     "criterion": 2
-    },
-    {
-     "use": true,
-     "parameter": "Cmax",
-     "before": [
-      "examples/T28LP/M28A/K2804_HTS_t0.h5"
-     ],
-     "after": [
-      "examples/T28LP/M28A/K2804_HTS_t168h_W01.h5",
-      "examples/T28LP/M28A/K2804_HTS_t168h_W02.h5",
-      "examples/T28LP/M28A/K2804_HTS_t168h_retest.h5"
-     ],
-     "operation": "% variation",
-     "criterion": 10
-    },
-    {
-     "use": true,
-     "parameter": "R",
-     "before": [
-      "examples/T28LP/M28A/K2804_HTS_t0.h5"
-     ],
-     "after": [
-      "examples/T28LP/M28A/K2804_HTS_t168h_W01.h5",
-      "examples/T28LP/M28A/K2804_HTS_t168h_W02.h5",
-      "examples/T28LP/M28A/K2804_HTS_t168h_retest.h5"
-     ],
-     "operation": "% variation",
-     "criterion": 10
-    }
-   ]
+   "name": "compare",
+   "type": "comparison",
+   "label": "Files and devices to compare",
+   "help": "1. The before and after HDF5 files (a set written as several files, or a retest file: when a device is in several files of one side, its latest measurement is used). 2. The wafers and devices common to both; associate a wafer or a device found on one side only with the one it is on the other side (a rename), untick those to leave out. 3. The parameters measured on these devices, with the difference and the criterion.",
+   "default": {
+    "before": [
+     "examples/T28LP/M28A/K2804_HTS_t0.h5"
+    ],
+    "after": [
+     "examples/T28LP/M28A/K2804_HTS_t168h_W01.h5",
+     "examples/T28LP/M28A/K2804_HTS_t168h_W02.h5",
+     "examples/T28LP/M28A/K2804_HTS_t168h_retest.h5"
+    ],
+    "wafers": {},
+    "devices": {},
+    "skip_wafers": [],
+    "skip_devices": [],
+    "checks": [
+     {
+      "use": true,
+      "parameter": "Vt_cc",
+      "operation": "% variation",
+      "criterion": 10
+     },
+     {
+      "use": true,
+      "parameter": "Ioff",
+      "operation": "decades",
+      "criterion": 2
+     },
+     {
+      "use": true,
+      "parameter": "Cmax",
+      "operation": "% variation",
+      "criterion": 10
+     },
+     {
+      "use": true,
+      "parameter": "R",
+      "operation": "% variation",
+      "criterion": 10
+     }
+    ]
+   }
   },
   {
    "name": "group",
@@ -159,7 +94,7 @@
   {
    "id": "compare",
    "label": "Match the devices, compute the changes, flag, plot",
-   "script": "import math\nimport statistics\n\nUNITS = {'Vt_cc': 'V', 'Vt_maxgm': 'V', 'SS': 'mV/dec', 'Ion': 'A', 'Ioff': 'A', 'Cmax': 'F', 'R': 'Ω'}\nrows = [r for r in params['checks'] if r.get('use', True)]\nif not rows:\n    raise ValueError('no parameter is ticked in the configuration')\ngroup = params.get('group') or 'device'\nplots = params.get('plots') or 'box plot and distribution'\ncurves = paillasse.curves()\ninfo = {c.id: c for c in curves}\n\n\ndef num(v):\n    return int(v) if isinstance(v, float) and v.is_integer() else v\n\n\ndef device_key(c):\n    # the device's key in Edit database (lot/W<wafer>/<die>/<device>), the same before and after\n    return f\"{c.get('lot')}/W{num(c.get('wafer'))}/{c.get('die')}/{c.get('device')}\"\n\n\ndef side(files, recipe, label, row_no):\n    \"\"\"{device: (value, curve id, file)} from the given files; when a device was measured in\n    several of them, the latest measurement (date, then order of the list) is kept.\"\"\"\n    order = {f: i for i, f in enumerate(files)}\n    ids = [c.id for c in curves if c.get('source_file') in order]\n    if not ids:\n        raise ValueError(f'row {row_no} ({recipe}): no curves loaded from the {label} file(s)')\n    vals = paillasse.extract(recipe, ids=ids)\n    out, repeats = {}, 0\n    for cid, v in vals.items():\n        c = info[cid]\n        k = device_key(c)\n        rank = (str(c.get('date') or ''), order[c.get('source_file')])\n        if k in out:\n            repeats += 1\n            if rank < out[k][3]:\n                continue\n        out[k] = (v, cid, c.get('source_file'), rank)\n    return out, repeats\n\n\ndef difference(before, after, op):\n    if before is None or after is None:\n        return None\n    if op == 'decades':\n        if before == 0 or after == 0:\n            return None\n        return math.log10(abs(after) / abs(before))\n    if before == 0:\n        return None\n    return 100.0 * (after - before) / abs(before)\n\n\nvalues = {}  # device -> {column: value}\nsummary, failures, status_by_dev = [], [], {}\nfor n, r in enumerate(rows, 1):\n    p, op, crit = r['parameter'], r.get('operation') or '% variation', float(r.get('criterion') or 0)\n    before_files, after_files = list(r.get('before') or []), list(r.get('after') or [])\n    if not before_files or not after_files:\n        raise ValueError(f'row {n} ({p}): choose the before and the after file(s)')\n    both = set(before_files) & set(after_files)\n    if both:\n        raise ValueError(f'row {n} ({p}): {sorted(both)[0]} is both a before and an after file')\n    b, rb = side(before_files, p, 'before', n)\n    a, ra = side(after_files, p, 'after', n)\n    col = f'HTS_{p}'\n    unit = '%' if op != 'decades' else 'dec'\n    diffs, tagged = [], []\n    counts = {'pass': 0, 'fail': 0, 'missing': 0}\n    for k in sorted(set(b) | set(a)):\n        vb = b[k][0] if k in b else None\n        va = a[k][0] if k in a else None\n        d = difference(vb, va, op)\n        st = 'missing' if d is None else 'fail' if abs(d) > crit else 'pass'\n        counts[st] += 1\n        v = values.setdefault(k, {})\n        v[f'{col}_before'] = vb\n        v[f'{col}_after'] = va\n        v[col] = None if d is None else round(d, 6)\n        v[f'{col}_status'] = st\n        prev = status_by_dev.get(k, 'pass')\n        status_by_dev[k] = 'fail' if 'fail' in (prev, st) else 'missing' if 'missing' in (prev, st) else 'pass'\n        if d is not None:\n            diffs.append(d)\n            tagged.append(a[k][1])\n        if st != 'pass':\n            failures.append({'device': k, 'parameter': p, 'before': vb, 'after': va, f'change': None if d is None else round(d, 4),\n                             'unit': unit, 'criterion': crit, 'status': st,\n                             'why': '' if d is not None else 'not measured before' if k not in b else 'not measured after' if k not in a\n                             else 'extraction failed' if vb is None or va is None else 'zero value'})\n    # the tag marks one curve per device (the after measurement), so each device is plotted once\n    paillasse.untag([c.id for c in curves], col)\n    if tagged:\n        paillasse.tag(tagged, col)\n    summary.append({'parameter': p, 'difference': op, 'criterion': f'±{crit:g} {unit}', 'devices': len(set(b) | set(a)),\n                    'pass': counts['pass'], 'fail': counts['fail'], 'missing': counts['missing'],\n                    'median': round(statistics.median(diffs), 4) if diffs else None,\n                    'max |change|': round(max(abs(x) for x in diffs), 4) if diffs else None,\n                    'remeasured before': rb, 'remeasured after': ra})\n    title = f'HTS {p}: {\"Δ%\" if op != \"decades\" else \"Δ decades\"}'\n    marks = [{'kind': 'hline', 'value': crit, 'label': f'+{crit:g} {unit}', 'criterion': True},\n             {'kind': 'hline', 'value': -crit, 'label': f'-{crit:g} {unit}', 'criterion': True}]\n    if plots in ('box plot and distribution', 'box plot'):\n        paillasse.open_window('graph', f'tag={col}', title=f'{title} by {group}',\n                              graph={'type': 'box', 'x': group, 'y': col, 'groupBy': group, 'marks': marks})\n    if plots in ('box plot and distribution', 'distribution'):\n        paillasse.open_window('graph', f'tag={col}', title=f'{title}, distribution',\n                              graph={'type': 'cdf', 'y': col, 'colourBy': group, 'prob': 'normal',\n                                     'marks': [dict(m, kind='vline') for m in marks]})\n\nfor k, st in status_by_dev.items():\n    values[k]['HTS_status'] = st\npaillasse.set_attrs('device', values)\npaillasse.table('HTS / stress voiding: summary per parameter', summary)\npaillasse.table('Devices out of criterion or not compared', failures)\npaillasse.result({s['parameter']: f\"{s['fail']} fail, {s['missing']} missing / {s['devices']}\" for s in summary})\n"
+   "script": "import math\nimport statistics\n\ncfg = params['compare']\nbefore_files, after_files = list(cfg.get('before') or []), list(cfg.get('after') or [])\nif not before_files or not after_files:\n    raise ValueError('choose the before and the after file(s)')\nboth = set(before_files) & set(after_files)\nif both:\n    raise ValueError(f'{sorted(both)[0]} is both a before and an after file')\nrows = [r for r in cfg.get('checks') or [] if r.get('use', True)]\nif not rows:\n    raise ValueError('no parameter is ticked in the configuration')\n# associations made in the configuration: a wafer (lot/W<n>) or a device name of the after files\n# -> the one of the before files it is (a scribe or a structure renamed by mistake)\nwafer_map = dict(cfg.get('wafers') or {})\nname_map = dict(cfg.get('devices') or {})\nskip_wafers, skip_names = set(cfg.get('skip_wafers') or []), set(cfg.get('skip_devices') or [])\ngroup = params.get('group') or 'device'\nplots = params.get('plots') or 'box plot and distribution'\ncurves = paillasse.curves()\ninfo = {c.id: c for c in curves}\nmapped = {'wafers': {}, 'devices': {}}\n\n\ndef num(v):\n    return int(v) if isinstance(v, float) and v.is_integer() else v\n\n\ndef device_key(c, after):\n    \"\"\"The device's key in Edit database (lot/W<wafer>/<die>/<device>), the before side's names;\n    None for a wafer or a device left out in the configuration.\"\"\"\n    w, name = f\"{c.get('lot')}/W{num(c.get('wafer'))}\", str(c.get('device'))\n    if after:\n        if w in wafer_map:\n            mapped['wafers'].setdefault((w, wafer_map[w]), set()).add(c.id)\n            w = wafer_map[w]\n        if name in name_map:\n            mapped['devices'].setdefault((name, name_map[name]), set()).add(c.id)\n            name = name_map[name]\n    if w in skip_wafers or name in skip_names:\n        return None\n    return f\"{w}/{c.get('die')}/{name}\"\n\n\ndef recipe_of(r):\n    \"\"\"A built-in or library recipe by name; a point of a curve as a recipe of one expression.\"\"\"\n    pt = r.get('point')\n    if not pt:\n        return r['parameter']\n    at = float(pt['at'])\n    expr = {'index': f'y[{int(at)}]', 'value_at': f'value_at(x, y, {at!r})', 'x_at': f'x_at(x, y, {at!r})'}[pt['mode']]\n    need = {'meas': pt['meas']}\n    if pt.get('secondary'):\n        need['secondary'] = pt['secondary']\n    return {'name': r['parameter'], 'label': f\"{r['parameter']}: a point of {pt['meas']}\", 'unit': '', 'needs': need, 'result': expr}\n\n\ndef side(files, recipe, label):\n    \"\"\"{device: (value, curve id, file)} from the given files; when a device was measured in\n    several of them, the latest measurement (date, then order of the list) is kept.\"\"\"\n    order = {f: i for i, f in enumerate(files)}\n    ids = [c.id for c in curves if c.get('source_file') in order]\n    if not ids:\n        raise ValueError(f'no curves loaded from the {label} file(s)')\n    vals = paillasse.extract(recipe, ids=ids)\n    out, repeats = {}, 0\n    for cid, v in vals.items():\n        c = info[cid]\n        k = device_key(c, label == 'after')\n        if k is None:\n            continue\n        rank = (str(c.get('date') or ''), order[c.get('source_file')])\n        if k in out:\n            repeats += 1\n            if rank < out[k][3]:\n                continue\n        out[k] = (v, cid, c.get('source_file'), rank)\n    return out, repeats\n\n\ndef difference(before, after, op):\n    if before is None or after is None:\n        return None\n    if op == 'decades':\n        if before == 0 or after == 0:\n            return None\n        return math.log10(abs(after) / abs(before))\n    if before == 0:\n        return None\n    return 100.0 * (after - before) / abs(before)\n\n\nvalues = {}  # device -> {column: value}\nsummary, failures, status_by_dev = [], [], {}\nfor r in rows:\n    p, op, crit = r['parameter'], r.get('operation') or '% variation', float(r.get('criterion') or 0)\n    b, rb = side(before_files, recipe_of(r), 'before')\n    a, ra = side(after_files, recipe_of(r), 'after')\n    if not b and not a:\n        raise ValueError(f'{p}: no curve of the chosen devices gives this parameter, before or after')\n    col = f'HTS_{p}'\n    unit = '%' if op != 'decades' else 'dec'\n    diffs, tagged = [], []\n    counts = {'pass': 0, 'fail': 0, 'missing': 0}\n    for k in sorted(set(b) | set(a)):\n        vb = b[k][0] if k in b else None\n        va = a[k][0] if k in a else None\n        d = difference(vb, va, op)\n        st = 'missing' if d is None else 'fail' if abs(d) > crit else 'pass'\n        counts[st] += 1\n        v = values.setdefault(k, {})\n        v[f'{col}_before'] = vb\n        v[f'{col}_after'] = va\n        v[col] = None if d is None else round(d, 6)\n        v[f'{col}_status'] = st\n        prev = status_by_dev.get(k, 'pass')\n        status_by_dev[k] = 'fail' if 'fail' in (prev, st) else 'missing' if 'missing' in (prev, st) else 'pass'\n        if d is not None:\n            diffs.append(d)\n            tagged.append(a[k][1])\n        if st != 'pass':\n            failures.append({'device': k, 'parameter': p, 'before': vb, 'after': va, 'change': None if d is None else round(d, 4),\n                             'unit': unit, 'criterion': crit, 'status': st,\n                             'why': '' if d is not None else 'not measured before' if k not in b else 'not measured after' if k not in a\n                             else 'extraction failed' if vb is None or va is None else 'zero value'})\n    # the tag marks one curve per device (the after measurement), so each device is plotted once\n    paillasse.untag([c.id for c in curves], col)\n    if tagged:\n        paillasse.tag(tagged, col)\n    summary.append({'parameter': p, 'difference': op, 'criterion': f'±{crit:g} {unit}', 'devices': len(set(b) | set(a)),\n                    'pass': counts['pass'], 'fail': counts['fail'], 'missing': counts['missing'],\n                    'median': round(statistics.median(diffs), 4) if diffs else None,\n                    'max |change|': round(max(abs(x) for x in diffs), 4) if diffs else None,\n                    'remeasured before': rb, 'remeasured after': ra})\n    title = f'HTS {p}: {\"Δ%\" if op != \"decades\" else \"Δ decades\"}'\n    marks = [{'kind': 'hline', 'value': crit, 'label': f'+{crit:g} {unit}', 'criterion': True},\n             {'kind': 'hline', 'value': -crit, 'label': f'-{crit:g} {unit}', 'criterion': True}]\n    if plots in ('box plot and distribution', 'box plot'):\n        paillasse.open_window('graph', f'tag={col}', title=f'{title} by {group}',\n                              graph={'type': 'box', 'x': group, 'y': col, 'groupBy': group, 'marks': marks})\n    if plots in ('box plot and distribution', 'distribution'):\n        paillasse.open_window('graph', f'tag={col}', title=f'{title}, distribution',\n                              graph={'type': 'cdf', 'y': col, 'colourBy': group, 'prob': 'normal',\n                                     'marks': [dict(m, kind='vline') for m in marks]})\n\nfor k, st in status_by_dev.items():\n    values[k]['HTS_status'] = st\npaillasse.set_attrs('device', values)\npaillasse.table('HTS / stress voiding: summary per parameter', summary)\npaillasse.table('Devices out of criterion or not compared', failures)\nassoc = [{'kind': kind[:-1], 'after': x, 'before': y, 'curves': len(ids)}\n         for kind in ('wafers', 'devices') for (x, y), ids in sorted(mapped[kind].items())]\nif assoc:\n    paillasse.table('Associations used (after name -> before name)', assoc)\npaillasse.result({s['parameter']: f\"{s['fail']} fail, {s['missing']} missing / {s['devices']}\" for s in summary})\n"
   }
  ],
  "adapt": [],

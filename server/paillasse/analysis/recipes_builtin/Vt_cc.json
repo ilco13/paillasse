@@ -1,0 +1,38 @@
+{
+ "name": "Vt_cc_recipe",
+ "builtin": "Vt_cc",
+ "label": "Vt at constant current (100 nA·W/L), written as a recipe",
+ "unit": "V",
+ "description": "The built-in Vt_cc as a recipe: the gate voltage where |Id| first crosses i_ref × W/L (interpolated, log of the current). Gives the same values as the built-in.",
+ "needs": {
+  "meas": "Id(Vg)",
+  "secondary": "lin"
+ },
+ "params": {
+  "i_ref": 1e-07
+ },
+ "steps": [
+  {
+   "name": "i",
+   "expr": "abs(y)"
+  },
+  {
+   "name": "icc",
+   "expr": "i_ref * attr('W', 1) / attr('L', 1)"
+  }
+ ],
+ "result": "x_at(x, i, icc)",
+ "construction": [
+  {
+   "type": "hline",
+   "y": "icc",
+   "label": "Icc"
+  },
+  {
+   "type": "point",
+   "x": "x_at(x, i, icc)",
+   "y": "icc",
+   "label": "Vt"
+  }
+ ]
+}

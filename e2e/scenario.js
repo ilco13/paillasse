@@ -171,7 +171,14 @@ function assert(c, msg) { if (!c) throw new Error("assertion failed: " + msg) }
   step("6a", "recipe editor: a literature method as data, tried, saved, then extracted")
   await p.click("[data-menu=Analysis]"); await p.click("[data-cmd='analysis.recipes']")
   await p.waitForSelector(".recipe-editor [data-recipe=Vt_Y]")
-  assert(await p.locator(".recipe-editor [data-recipe=SS]").isDisabled(), "built-in recipes are read-only")
+  // a built-in (Python code) is shown written as a recipe, as an example, and can be tried like one
+  await p.click(".recipe-editor [data-recipe=Vt_cc]")
+  await p.waitForFunction(() => /built-in Vt_cc \(Python code\) written as a recipe/.test(document.querySelector("[data-status=recipe]")?.textContent ?? ""))
+  const vtccCode = await p.locator(".recipe-json .cm-content").innerText()
+  assert(/"name": "Vt_cc_recipe"/.test(vtccCode) && /x_at\(x, i, icc\)/.test(vtccCode), "the built-in's code: " + vtccCode.slice(0, 200))
+  await p.click("[data-action=recipe-try]")
+  await p.waitForSelector("[data-table=recipe-steps]", {timeout: 30000})
+  assert(/1 values?/.test(await p.locator("[data-status=recipe]").innerText()), "the built-in's recipe tried")
   await p.click(".recipe-editor [data-recipe=Vt_Y]")
   const setJson = async obj => {
     await p.click(".recipe-json .cm-content"); await p.keyboard.press("Control+a")
@@ -371,29 +378,37 @@ function assert(c, msg) { if (!c) throw new Error("assertion failed: " + msg) }
   assert(runs.length === 1 && runs[0].workflow === "reference/mos-vt-ss-ion" && runs[0].data_hash, "the run and its provenance are in the workspace")
   await p.waitForTimeout(3000)
 
-  step("7e", "HTS / stress voiding: configuration window (parameters, before and after files, difference, criterion), run, changes per device")
+  step("7e", "HTS / stress voiding: configuration window (before and after files, common devices, a rename associated, parameters and a point of a curve), run, changes per device")
   await p.click("[data-menu=Workflow]"); await p.click("[data-cmd='workflow.run']")
   await p.click("button[data-action=wf-run][data-wf=hts-stress-voiding]")
-  await p.waitForSelector("[data-status=wf-config] table[data-param=checks] tr[data-row]")
-  const cfgRows = () => p.$$eval("table[data-param=checks] tr[data-row]", trs => trs.map(tr => [tr.querySelector("[data-col=parameter] select").value,
-    tr.querySelector("[data-col=before] button").textContent, tr.querySelector("[data-col=after] button").textContent,
-    tr.querySelector("[data-col=operation] select").value, tr.querySelector("[data-col=criterion] input").value]))
-  let rows = await cfgRows()
-  assert(rows.length === 4 && rows.map(r => r[0]).join() === "Vt_cc,Ioff,Cmax,R" && rows[1][3] === "decades" && rows[1][4] === "2" && rows[0][4] === "10"
-    && rows.every(r => r[1] === "K2804_HTS_t0.h5" && /^3 files: K2804_HTS_t168h_W01.h5, K2804_HTS_t168h_W02.h5, K2804_HTS_t168h_retest.h5/.test(r[2])),
-    "configuration: one row per parameter with before and after files, difference and criterion: " + JSON.stringify(rows))
-  // the after files of every row at once, from the drop-down list: drop the retest file, then take it again
-  await p.click("[data-col-all=after] button")
-  await p.waitForSelector("[data-popup=files] [data-file]")
-  await p.fill("[data-field=fp-filter]", "K2804 t168h")
-  assert(await p.locator("[data-popup=files] [data-file]").count() === 3, "the filter keeps the three t168h files")
-  await p.click("[data-popup=files] [data-file$='t168h_retest.h5'] input")
-  rows = await cfgRows()
-  assert(rows.every(r => /^2 files/.test(r[2])), "every row: two after files " + JSON.stringify(rows))
-  await p.click("[data-popup=files] [data-file$='t168h_retest.h5'] input")
-  await p.click("[data-action=fp-done]")
-  rows = await cfgRows()
-  assert(rows.every(r => /^3 files/.test(r[2])), "every row: three after files again")
+  await p.waitForSelector("[data-status=wf-config] [data-status=cmp-devices]")
+  const files7 = await p.$$eval("[data-status=wf-config] .cmp-files button", bs => bs.map(b => b.textContent))
+  assert(files7[0] === "K2804_HTS_t0.h5" && /^3 files: K2804_HTS_t168h_W01.h5, K2804_HTS_t168h_W02.h5, K2804_HTS_t168h_retest.h5/.test(files7[1]), "before and after files: " + files7)
+  // the via chain of wafer 2 is named VIA_M1M2_1k in the after file: 29 devices on each side alone, a rename suggested
+  const count7 = () => p.locator("[data-status=cmp-count]").innerText()
+  assert(/^145 devices common to both sides · 29 before only · 29 after only/.test(await count7()), "common devices: " + await count7())
+  const opts7 = await p.$$eval("tr[data-orphan='device:after:VIA_M1M2_1k'] select option", os => os.map(o => o.textContent))
+  assert(opts7.join("|") === "— not associated —|VIA_M1M2_1000  (suggested)", "the renamed device and its suggestion: " + opts7)
+  assert(await p.locator("tr[data-orphan='device:before:VIA_M1M2_1000']").count() === 1, "the old name has devices before only")
+  await p.click("[data-action=cmp-suggest]")
+  assert(/^174 devices common to both sides · none on one side only/.test(await count7()), "after the association: " + await count7())
+  assert(/after: VIA_M1M2_1k/.test(await p.locator("[data-table=cmp-devices] tr[data-row=VIA_M1M2_1000]").innerText()), "the association is shown on the device")
+  // the parameters: the extractions of the measurements the devices have, the reference ones ticked
+  const checks7 = await p.$$eval("[data-table=cmp-checks] tr[data-check]", trs => trs.map(tr => [tr.dataset.check, tr.querySelector("input[type=checkbox]").checked,
+    tr.querySelector("select").value, tr.querySelector("input.num").value, tr.children[3].textContent]))
+  const ticked7 = checks7.filter(c => c[1])
+  assert(ticked7.map(c => c[0]).join() === "Vt_cc,Ioff,Cmax,R" && ticked7[1][2] === "decades" && ticked7[1][3] === "2" && ticked7.every(c => c[4] === "58")
+    && ["Vt_maxgm", "SS", "Ion"].every(n => checks7.some(c => c[0] === n && !c[1])), "parameters offered: " + JSON.stringify(checks7))
+  // a point of a curve: Id[0] of the highest-Vd curve (the leakage at Vg = -0.2 V), compared in decades
+  await p.selectOption("[data-field=pt-meas]", "Id(Vg)")
+  await p.selectOption("[data-field=pt-mode]", "index")
+  await p.fill("[data-field=pt-at]", "0")
+  await p.selectOption("[data-field=pt-sec]", "sat")
+  await p.click("[data-action=cmp-add-point]")
+  await p.waitForSelector("tr[data-check=Id_0_hi]")
+  await p.selectOption("tr[data-check=Id_0_hi] select", "decades")
+  await p.fill("tr[data-check=Id_0_hi] input.num", "2"); await p.press("tr[data-check=Id_0_hi] input.num", "Tab")
+  assert(/Id\[0\] \(highest Vd\), Id\(Vg\)/.test(await p.locator("tr[data-check=Id_0_hi]").innerText()), "the point's label")
   await p.screenshot({path: `${OUT}/3e-hts-config.png`})
   await p.click("[data-action=wf-config-ok]")
   await p.waitForSelector("[data-status=wf-config-summary]")
@@ -409,9 +424,16 @@ function assert(c, msg) { if (!c) throw new Error("assertion failed: " + msg) }
   const d7 = await doc()
   const hstat = Object.values(d7.db.values.device ?? {}).flatMap(v => Object.entries(v).filter(([k]) => /^HTS_.+_status$/.test(k)).map(([k, x]) => `${k}=${x}`))
   const fails = hstat.filter(x => x.endsWith("=fail"))
-  assert(hstat.length === 4 * 58 && fails.length === 9 && fails.filter(x => x.startsWith("HTS_R_")).length === 4, `pass or fail per device and parameter (${hstat.length}, ${fails})`)
+  const fails4 = fails.filter(x => !x.startsWith("HTS_Id_0_hi_"))
+  assert(hstat.length === 5 * 58 && fails4.length === 9 && fails.filter(x => x.startsWith("HTS_R_")).length === 4, `pass or fail per device and parameter (${hstat.length}, ${fails})`)
+  // the point of a curve: Id[0] (Vg = -0.2 V, Vd = 1.1 V) before and after for each NMOS: the leakage the bake
+  // adds is far above the initial current there, about +2.5 decades, more for the devices failing on Ioff
+  const pts = Object.values(d7.db.values.device ?? {}).filter(v => "HTS_Id_0_hi" in v)
+  const ch = pts.map(v => v.HTS_Id_0_hi).filter(x => x !== null).sort((a, b) => a - b)
+  assert(pts.length === 58 && pts.every(v => v.HTS_Id_0_hi_before > 0 && v.HTS_Id_0_hi_after > 0) && ch.length === 58
+    && Math.abs(ch[29] - 2.5) < 0.5, `Id[0] per device (${pts.length}, median change ${ch[29]} decades)`)
   const htsWins = Object.values(d7.windows).filter(w => w.title.startsWith("HTS "))
-  assert(htsWins.length === 8, "a box plot and a distribution per parameter: " + htsWins.map(w => w.title))
+  assert(htsWins.length === 10, "a box plot and a distribution per parameter: " + htsWins.map(w => w.title))
   g = await drawn(htsWins.find(w => w.title.startsWith("HTS Vt_cc") && w.type === "box").id)
   assert(g.n === 58 && !g.errors.length && Math.abs(Number(g.rows[0][3]) - 1.06) < 0.3, `ΔVt box plot: 58 devices, median about +1 % (${g.n}, ${JSON.stringify(g.rows)}) ${g.errors}`)
   // the graph window alone, without the floating windows above it

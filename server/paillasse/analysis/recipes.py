@@ -38,6 +38,18 @@ import numpy as np
 from .interp import Value, missing, value_at as _interp_value_at, x_at as _interp_x_at
 
 REFERENCE = Path(__file__).parent / "recipes_reference"
+# the built-in recipes (Python code in extract.py) written in the recipe language, as examples:
+# shown in the recipe editor, and checked against the built-ins (tests/test_recipes.py)
+BUILTIN_CODE = Path(__file__).parent / "recipes_builtin"
+
+
+def builtin_code() -> dict[str, dict]:
+    """{built-in name: the same method written as a recipe}."""
+    out = {}
+    for f in sorted(BUILTIN_CODE.glob("*.json")):
+        r = json.loads(f.read_text())
+        out[r["builtin"]] = r
+    return out
 NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,39}\Z")
 MAX_EXPR = 400  # characters per expression
 MAX_NODES = 200  # syntax nodes per expression
@@ -179,14 +191,17 @@ _EVENT_PARAM = {"max": "level", "min": "level", "compliance": "level", "hbd_leve
                 "jump_up": "ratio", "jump_down": "ratio", "slope": "min_slope", "noise": "ratio"}
 
 
-def _event(x, y, kind, value, which="first", timing="event"):
-    """x of the first (last) event of one criterion on |y| (the Event extraction's detector)."""
+def _event(x, y, kind, value, which="first", timing="event", otherwise=None):
+    """x of the first (last) event of one criterion on |y| (the Event extraction's detector);
+    with no event, `otherwise` if given (nan, to combine criteria with min), else not found."""
     from .extract import detect_event
     kind = _choice(kind, tuple(_EVENT_PARAM), "event kind")
     ev = detect_event(_arr(x), _arr(y), [{"kind": kind, _EVENT_PARAM[kind]: float(value)}],
                       _choice(which, ("first", "last"), "event which"), "up",
                       _choice(timing, ("event", "onset", "interp"), "event timing"))
     if not ev["event"]:
+        if otherwise is not None:
+            return float(otherwise)
         raise _NotFound(f"no {kind} event")
     return float(ev["x"])
 
@@ -275,7 +290,7 @@ SIGNATURES = {
     "count": "count(cond): number of true values", "len": "len(a): number of points", "at": "at(a, i): a[i]",
     "value_at": "value_at(x, y, x0, ymode, xmode, N): y at x = x0, interpolated; modes 'auto'|'lin'|'log'; N >= 2 allows extrapolation through N end points",
     "x_at": "x_at(x, y, y0, 'first'|'last'|'nearest', near, ymode, xmode, N): x where y crosses y0 (the crossing nearest x = near)",
-    "event": "event(x, y, kind, value, 'first'|'last', 'event'|'onset'|'interp'): x of an event on |y|; kind 'jump_up'|'jump_down' (ratio), 'compliance'|'max'|'min'|'hbd_level' (level), 'slope' (min slope), 'noise' (ratio)",
+    "event": "event(x, y, kind, value, 'first'|'last', 'event'|'onset'|'interp', otherwise): x of an event on |y| (otherwise: the value when there is none, e.g. nan); kind 'jump_up'|'jump_down' (ratio), 'compliance'|'max'|'min'|'hbd_level' (level), 'slope' (min slope), 'noise' (ratio)",
     "slope": "slope(x, y, lo, hi): slope of the line fitted for lo <= x <= hi",
     "intercept": "intercept(x, y, lo, hi): y at x = 0 of that line", "root": "root(x, y, lo, hi): x where that line crosses y = 0",
     "steepest": "steepest(x, y, n): start index of the n-point window with the largest slope",
@@ -584,7 +599,9 @@ class RecipeLibrary:
 
     def all(self, user: str) -> dict[str, dict]:
         """Built-in recipes, then user-defined ones (each with its folder), for the recipe list."""
-        return {**{k: {**v, "folder": "builtin"} for k, v in self.builtins.items()}, **self.user_recipes(user)}
+        code = builtin_code()
+        return {**{k: {**v, "folder": "builtin", **({"as_recipe": code[k]} if k in code else {})} for k, v in self.builtins.items()},
+                **self.user_recipes(user)}
 
     def save(self, folder: str, r: dict, user: str) -> dict:
         if folder not in ("user", "shared"):

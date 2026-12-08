@@ -108,6 +108,18 @@ class MockDataProvider:
                 curves.extend(self._reader(rel).read(rel, ws, _base(f)))
         return curves
 
+    def devices(self, paths: list[str]) -> dict:
+        """The devices of each file ({path: {lot, devices: [{wafer, die, device, meas, date}]}}),
+        read from the attributes only: to compare files before loading them."""
+        by_path = {f["path"]: f for f in self._files}
+        out = {}
+        for rel in dict.fromkeys(paths):
+            f = by_path.get(rel)
+            if not f:
+                raise KeyError(f"no such file: {rel}")
+            out[rel] = {"lot": f["lot"], "devices": self._reader(rel).devices(rel)}
+        return out
+
     def upload(self, user: str, name: str, content: bytes) -> str:
         """Add an HDF5 file to the data folder (uploads/<user>/), after checking it reads."""
         import re

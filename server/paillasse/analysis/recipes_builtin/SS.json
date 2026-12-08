@@ -1,0 +1,56 @@
+{
+ "name": "SS_recipe",
+ "builtin": "SS",
+ "label": "Subthreshold slope over 4 points (simplified), written as a recipe",
+ "unit": "mV/dec",
+ "description": "A simplified form of the built-in SS: the steepest 4-point straight-line fit of log10|Id| against Vg, between 30 × the smallest current (the noise floor) and Icc = i_ref × W/L. The built-in widens its window to span at least one decade of current; on the example curves (25 mV steps) the two agree within 0.5 % for 95 % of the curves; on a noisy curve they can differ more.",
+ "needs": {
+  "meas": "Id(Vg)",
+  "secondary": "lin"
+ },
+ "params": {
+  "i_ref": 1e-07,
+  "points": 4
+ },
+ "steps": [
+  {
+   "name": "i",
+   "expr": "abs(y)"
+  },
+  {
+   "name": "floor",
+   "expr": "min(i)"
+  },
+  {
+   "name": "icc",
+   "expr": "i_ref * attr('W', 1) / attr('L', 1)"
+  },
+  {
+   "name": "inside",
+   "expr": "(i > max(floor * 30, 1e-13)) & (i < icc)"
+  },
+  {
+   "name": "li",
+   "expr": "where(inside, log10(i), nan)"
+  },
+  {
+   "name": "k",
+   "expr": "steepest(x, li, points)"
+  },
+  {
+   "name": "s",
+   "expr": "slope(x, li, x[k], at(x, k + points - 1))"
+  }
+ ],
+ "result": "1000 / s",
+ "construction": [
+  {
+   "type": "segment",
+   "x": "x[k]",
+   "y": "i[k]",
+   "x2": "at(x, k + points - 1)",
+   "y2": "at(i, k + points - 1)",
+   "label": "SS window"
+  }
+ ]
+}

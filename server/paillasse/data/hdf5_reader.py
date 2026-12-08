@@ -198,6 +198,28 @@ class Hdf5Reader:
                 out.append({"path": self.rel(p), "error": str(e)})
         return out
 
+    def devices(self, rel: str) -> list[dict]:
+        """The devices of a file, from the attributes only (no dataset is read): wafer, die,
+        device (its 'device' attribute, else the group name), measurement and date. The same
+        names as the curves read from the file."""
+        path = self.path(rel)
+        dev_attr = self.mapping.get("device_attr", "meas")
+        out = []
+        with h5py.File(path, "r") as f:
+            for wname, wg in f.items():
+                if not isinstance(wg, h5py.Group):
+                    continue
+                wnum = _py(wg.attrs.get("wafer", wname))
+                for dname, dg in wg.items():
+                    if not isinstance(dg, h5py.Group):
+                        continue
+                    groups = [(dname, dg)] if dev_attr in dg.attrs else \
+                        [(g, x) for g, x in dg.items() if isinstance(x, h5py.Group) and dev_attr in x.attrs]
+                    for gname, g in groups:
+                        out.append({"wafer": wnum, "die": dname, "device": str(_py(g.attrs.get("device", gname))),
+                                    "meas": self.meas_name(_py(g.attrs[dev_attr])), "date": str(_py(g.attrs.get("date", "")))})
+        return out
+
     # ------------------------------------------------------------ reading curves
     def read(self, rel: str, wafers: list[str] | None, base_attrs: dict) -> list[Curve]:
         path = self.path(rel)
@@ -233,6 +255,7 @@ class Hdf5Reader:
                                 continue
                             attrs[self.canon(k)] = v
                         attrs["meas"] = self.meas_name(attrs.get(dev_attr, "?"))
+                        attrs.setdefault("device", gname)  # its key in Edit database, as devices() names it
                         attrs["source_file"] = rel
                         curves.extend(self._split(path, rel, gpath, g, attrs, fhash))
         return curves

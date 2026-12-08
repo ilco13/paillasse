@@ -60,12 +60,13 @@ export async function recipeEditor(start?: string) {
       ed.value = JSON.stringify(r, null, 1)
       out.innerHTML = ""
       say(name === null ? "New recipe: give it a name, then Validate, Try and Save"
+        : RECIPES[name]?.folder === "builtin" ? `The built-in ${name} (Python code) written as a recipe, as an example: Try compares it on your curves; Save keeps a copy in your folder`
         : RECIPES[name]?.folder === "user" ? "Your recipe: Save replaces it" : "Read-only here: Save keeps a copy in your folder (change the name if you like)")
       renderList()
     }
     const renderList = () => {
       list.innerHTML = ""
-      const groups: [string, string][] = [["builtin", "Built-in (code)"], ["reference", "Reference (literature examples)"], ["shared", "Shared"], ["user", "Mine"]]
+      const groups: [string, string][] = [["builtin", "Built-in (code; shown written as a recipe)"], ["reference", "Reference (literature examples)"], ["shared", "Shared"], ["user", "Mine"]]
       for (const [folder, title] of groups) {
         const names = Object.keys(RECIPES).filter(k => (RECIPES[k].folder ?? "builtin") === folder)
         if (!names.length && folder !== "user") continue
@@ -74,8 +75,8 @@ export async function recipeEditor(start?: string) {
         for (const k of names) {
           const r = RECIPES[k]
           list.append(h("button", {class: `recipe-item ${k === current ? "sel" : ""}`, role: "option", "data-recipe": k, title: r.label,
-            disabled: folder === "builtin",
-            onclick: () => open(k, fileOf(r))}, h("b", {}, k), " ", h("span", {class: "muted"}, r.label)))
+            disabled: folder === "builtin" && !r.as_recipe,
+            onclick: () => open(k, folder === "builtin" ? r.as_recipe : fileOf(r))}, h("b", {}, k), " ", h("span", {class: "muted"}, r.label)))
         }
       }
     }

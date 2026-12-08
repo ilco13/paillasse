@@ -1,0 +1,30 @@
+{
+ "name": "Cmax_recipe",
+ "builtin": "Cmax",
+ "label": "Maximum capacitance, lowest frequency, written as a recipe",
+ "unit": "F",
+ "description": "The built-in Cmax as a recipe: the largest |C| of the lowest-frequency C(V) curve. Gives the same values as the built-in.",
+ "needs": {
+  "meas": "C(V)",
+  "secondary": "lin"
+ },
+ "steps": [
+  {
+   "name": "c",
+   "expr": "abs(y)"
+  },
+  {
+   "name": "k",
+   "expr": "argmax(c)"
+  }
+ ],
+ "result": "c[k]",
+ "construction": [
+  {
+   "type": "point",
+   "x": "x[k]",
+   "y": "c[k]",
+   "label": "Cmax"
+  }
+ ]
+}

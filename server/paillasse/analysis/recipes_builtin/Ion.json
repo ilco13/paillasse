@@ -1,0 +1,30 @@
+{
+ "name": "Ion_recipe",
+ "builtin": "Ion",
+ "label": "Ion at Vg = Vdd, written as a recipe",
+ "unit": "A",
+ "description": "The built-in Ion as a recipe: |Id| at Vg = Vdd (the curve's Vd) on the highest-Vd curve. Gives the same values as the built-in.",
+ "needs": {
+  "meas": "Id(Vg)",
+  "secondary": "sat"
+ },
+ "steps": [
+  {
+   "name": "i",
+   "expr": "abs(y)"
+  },
+  {
+   "name": "vdd",
+   "expr": "attr('Vd', 1.1)"
+  }
+ ],
+ "result": "value_at(x, i, vdd)",
+ "construction": [
+  {
+   "type": "point",
+   "x": "vdd",
+   "y": "value_at(x, i, vdd)",
+   "label": "Ion"
+  }
+ ]
+}

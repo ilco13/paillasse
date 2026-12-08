@@ -1,0 +1,31 @@
+{
+ "name": "R_recipe",
+ "builtin": "R",
+ "label": "Resistance (slope of V against I), written as a recipe",
+ "unit": "Ω",
+ "description": "The built-in R as a recipe: the slope of the straight line fitted to V against I over the whole sweep. Gives the same values as the built-in.",
+ "needs": {
+  "meas": "R"
+ },
+ "steps": [
+  {
+   "name": "r",
+   "expr": "slope(x, y, min(x), max(x))"
+  },
+  {
+   "name": "v0",
+   "expr": "intercept(x, y, min(x), max(x))"
+  }
+ ],
+ "result": "r",
+ "construction": [
+  {
+   "type": "segment",
+   "x": "min(x)",
+   "y": "v0 + r * min(x)",
+   "x2": "max(x)",
+   "y2": "v0 + r * max(x)",
+   "label": "fit"
+  }
+ ]
+}

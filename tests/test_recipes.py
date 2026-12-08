@@ -143,3 +143,65 @@ def test_library_folders_and_rights(session_infra):
         lib.save("user", {**ELR, "result": "nope"}, "alice")
     lib.delete("user", "Vt_elr", "alice")
     assert "Vt_elr" not in lib.all("alice")
+
+
+# ---------------------------------------------------------------- the built-in recipes written as recipes
+
+BUILTIN = Path(recipes.__file__).parent / "recipes_builtin"
+# exact: the same value (to rounding) and the same missing curves; SS is a simplified form
+EXACT = {"Vt_cc", "Vt_maxgm", "Ion", "Ioff", "Cmax", "R", "VBD"}
+
+
+@pytest.fixture(scope="module")
+def example_curves(tmp_path_factory):
+    from paillasse.config import load_config
+    from paillasse.infra.local import MockDataProvider
+    d = MockDataProvider(load_config(tmp_path_factory.mktemp("root")))
+    paths = [f["path"] for f in d.files() if "error" not in f and set(f["meas"]) & {"Id(Vg)", "C(V)", "R", "I(V) ramp"}]
+    return {c.id: c for c in d.load_files(paths)}
+
+
+def test_every_built_in_is_written_as_a_recipe_and_gives_its_values(example_curves):
+    code = recipes.builtin_code()
+    assert set(code) == {k for k, r in extract.RECIPES.items() if k not in ("Interp", "Event")}  # those two are configurable
+    metas = [{"id": i, "attrs": c.attrs} for i, c in example_curves.items()]
+    for k, r in code.items():
+        assert recipes.validate(r, extract.RECIPES) == [], k
+        assert r["name"] == f"{k}_recipe" and r["needs"] == {kk: v for kk, v in extract.RECIPES[k]["needs"].items()}, k
+        cr = recipes.compile_recipe(r, extract.RECIPES)
+        ids = extract.recipe_curves(k, metas)
+        assert len(ids) > 100, k
+        rel, differ = [], 0
+        for i in ids:
+            c = as_dict(example_curves[i])
+            a, b = extract.run_recipe(k, c).value, recipes.run(cr, c).value
+            if (a is None) != (b is None):
+                differ += 1
+            elif a is not None:
+                rel.append(abs(a - b) / max(abs(a), 1e-30))
+        rel = np.array(rel)
+        if k in EXACT:
+            assert differ == 0 and rel.max() < 1e-12, (k, differ, rel.max())
+        else:  # SS: 4 points instead of a window spanning a decade
+            assert differ < 0.02 * len(ids) and np.percentile(rel, 95) < 0.01, (k, differ, np.percentile(rel, 95))
+
+
+def test_the_recipe_list_shows_the_built_ins_as_recipes(session_infra):
+    lib = recipes.RecipeLibrary(session_infra.files, session_infra.identity, extract.RECIPES)
+    allr = lib.all("alice")
+    assert allr["Vt_cc"]["folder"] == "builtin" and allr["Vt_cc"]["as_recipe"]["result"] == "x_at(x, i, icc)"
+    assert "as_recipe" not in allr["Interp"]
+    # a copy saved in the user's folder runs like the built-in
+    lib.save("user", allr["R"]["as_recipe"], "dora")
+    assert lib.user_recipes("dora")["R_recipe"]["folder"] == "user"
+
+
+def test_an_event_with_a_default_when_there_is_none():
+    x = np.linspace(0, 10, 11)
+    flat = curve(x, np.full(11, 1e-9))
+    r = {"name": "E", "label": "e", "needs": {"meas": "I(V) ramp"}, "steps": [], "result": "event(x, y, 'jump_up', 10, 'first', 'event', nan)"}
+    assert recipes.run(r, flat).reason == "the result is not a finite number"
+    r["result"] = "event(x, y, 'jump_up', 10, 'first', 'event', -1)"
+    assert recipes.run(r, flat).value == -1
+    r["result"] = "event(x, y, 'jump_up', 10)"
+    assert "no jump_up event" in recipes.run(r, flat).reason

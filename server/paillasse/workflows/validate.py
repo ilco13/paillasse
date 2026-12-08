@@ -72,7 +72,60 @@ def _value_errors(where: str, spec: dict, v) -> list[str]:
         return [f"{where}: '{v}' is not one of the choices"]
     if t == "files" and not (isinstance(v, list) and all(isinstance(x, str) for x in v)):
         return [f"{where}: must be a list of file paths"]
+    if t == "comparison":
+        return _comparison_errors(where, v)
     return []
+
+
+OPERATIONS = ("% variation", "decades")
+POINT_MODES = ("index", "value_at", "x_at")
+
+
+def _comparison_errors(where: str, v) -> list[str]:
+    """A comparison: before and after files, associations (after name -> before name) of wafers
+    and device names, wafers and device names left out, and the parameters to compare."""
+    if not isinstance(v, dict):
+        return [f"{where}: must be an object (before, after, wafers, devices, skip_wafers, skip_devices, checks)"]
+    errs = []
+    unknown = set(v) - {"before", "after", "wafers", "devices", "skip_wafers", "skip_devices", "checks"}
+    if unknown:
+        errs.append(f"{where}: unknown key {', '.join(sorted(unknown))}")
+    for k in ("before", "after", "skip_wafers", "skip_devices"):
+        if not (isinstance(v.get(k, []), list) and all(isinstance(x, str) for x in v.get(k, []))):
+            errs.append(f"{where}: '{k}' must be a list of texts")
+    for k in ("wafers", "devices"):
+        m = v.get(k, {})
+        if not (isinstance(m, dict) and all(isinstance(x, str) and x for x in m.values())):
+            errs.append(f"{where}: '{k}' must map an after name to a before name")
+        elif len(set(m.values())) < len(m):
+            errs.append(f"{where}: '{k}': two after names are associated with the same before name")
+    checks = v.get("checks", [])
+    if not isinstance(checks, list) or not all(isinstance(c, dict) for c in checks):
+        return errs + [f"{where}: 'checks' must be a list of parameters"]
+    names = []
+    for i, c in enumerate(checks, 1):
+        w = f"{where} parameter {i}"
+        name = c.get("parameter")
+        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,39}", name):
+            errs.append(f"{w}: 'parameter' must be a name (a letter, then letters, digits or _)")
+        names.append(name)
+        if c.get("operation", OPERATIONS[0]) not in OPERATIONS:
+            errs.append(f"{w}: 'operation' is one of {', '.join(OPERATIONS)}")
+        if c.get("criterion") is not None and not _is(c["criterion"], "number"):
+            errs.append(f"{w}: 'criterion' must be a number")
+        if not isinstance(c.get("use", True), bool):
+            errs.append(f"{w}: 'use' must be true or false")
+        pt = c.get("point")
+        if pt is not None:
+            if not isinstance(pt, dict) or not isinstance(pt.get("meas"), str) or pt.get("mode") not in POINT_MODES:
+                errs.append(f"{w}: 'point' needs meas and mode ({', '.join(POINT_MODES)})")
+            elif not _is(pt.get("at"), "number") or (pt["mode"] == "index" and not float(pt["at"]).is_integer()):
+                errs.append(f"{w}: 'point.at' must be a number (an integer index for mode index)")
+            elif pt.get("secondary") not in (None, "lin", "sat"):
+                errs.append(f"{w}: 'point.secondary' is lin, sat or null")
+    for d in sorted({n for n in names if isinstance(n, str) and names.count(n) > 1}):
+        errs.append(f"{where}: the parameter '{d}' is there twice")
+    return errs
 
 
 def _param_errors(p: dict) -> list[str]:
@@ -139,8 +192,8 @@ def validate(wf) -> list[str]:
             p = by_name.get(src)
             if not p:
                 errs.append(f"inputs: '{i['name']}' takes its files from '{src}', which is not declared in params")
-            elif p["type"] != "files" and not (p["type"] == "table" and any(c["type"] == "files" for c in p.get("columns", []))):
-                errs.append(f"inputs: '{i['name']}' takes its files from '{src}', which holds no files (a files parameter or a table with files columns)")
+            elif p["type"] not in ("files", "comparison") and not (p["type"] == "table" and any(c["type"] == "files" for c in p.get("columns", []))):
+                errs.append(f"inputs: '{i['name']}' takes its files from '{src}', which holds no files (a files or comparison parameter, or a table with files columns)")
     for i, a in enumerate(wf.get("adapt", [])):
         if a.get("step") and a["step"] not in ids:
             errs.append(f"adapt[{i}]: unknown step '{a['step']}'")

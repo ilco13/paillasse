@@ -8,7 +8,7 @@ When a new extraction method appears in the literature, write it as a **recipe**
 
 **Analysis › Recipe editor** lists the recipes:
 
-- **Built-in**: the methods written in code (Vt at max gm, SS, Ion…). Read-only.
+- **Built-in**: the methods written in code (Vt at max gm, SS, Ion…). Opening one shows the same method **written as a recipe**, as an example (see [below](#built-in-recipes-written-as-recipes)): try it, or save a copy in your folder to change it.
 - **Reference**: methods from the literature shipped as recipes, with their citation. A good starting point: open one, change the name, save it in your folder.
 - **Shared**: published by an administrator for everyone.
 - **Mine**: yours, private to you.
@@ -71,3 +71,19 @@ An expression is at most 400 characters, a recipe at most 40 steps and 32 kB. On
 | `Vt_d2` | maximum of d²Id/dVg², Wong et al. 1987 | +67 mV on average, σ 7 mV |
 
 Each method defines Vt in its own way, so values differ from method to method by an offset; compare devices with one method.
+
+## Built-in recipes written as recipes
+
+Each built-in recipe is also written in the recipe language, to show how a method reads in it and to start your own from. The extractions use the built-in code; these copies are examples, checked against it on every example curve (the tests of Paillasse).
+
+| built-in | as a recipe | gives |
+|---|---|---|
+| `Vt_cc` | `x_at(x, abs(y), i_ref * W / L)` | the same values |
+| `Vt_maxgm` | gm = `d(i, x)`, its maximum refined by the parabola through the three points around it, then the tangent | the same values (without the `smooth` option) |
+| `SS` | the steepest 4-point fit of log10\|Id\| (`steepest`, `slope`) below Icc | a simplified form: within 0.5 % for 95 % of the example curves (the built-in widens its window to a decade of current) |
+| `Ion`, `Ioff` | `value_at(x, abs(y), Vdd)`, `value_at(x, abs(y), 0)` | the same values |
+| `Cmax` | `max(abs(y))` | the same values |
+| `R` | `slope(x, y, min(x), max(x))` | the same values |
+| `VBD` | the first of two events: `min(event(x, y, 'jump_up', 10, 'first', 'event', nan), event(x, y, 'compliance', 1e-3, 'first', 'event', nan))` | the same values |
+
+`event(…, nan)`: the last argument is the value when there is no event, so that `min` keeps the earliest of several criteria.

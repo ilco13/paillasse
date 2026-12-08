@@ -6,8 +6,8 @@ A workflow is a recorded or written sequence of steps that can be run again on o
 
 | part | what |
 |---|---|
-| inputs | typed **slots** for data (today: a data load), with what they need (test plan, measurements, fields) and the recorded data as an example; or `from_param`: the HDF5 files chosen in the [configuration](#configuration) |
-| params | the [configuration](#configuration): named values with a type, unit, default and help (`number`, `text`, `boolean`, `choice`, `files`, `table`); steps use them as `${name}`, scripts as `params['name']` |
+| inputs | typed **slots** for data (today: a data load), with what they need (test plan, measurements, fields) and the recorded data as an example; or `from_param`: the HDF5 files chosen in the [configuration](#configuration) (a files, table or comparison parameter) |
+| params | the [configuration](#configuration): named values with a type, unit, default and help (`number`, `text`, `boolean`, `choice`, `files`, `table`, `comparison`); steps use them as `${name}`, scripts as `params['name']` |
 | steps | named commands (the same as the menus, so each is undoable) or **scripts** run in the server sandbox |
 | adapt | adaptation rules: `field_alias` (a field under another name), `skip_if_empty` (skip a step that finds no curves), `param_from_data` (fill an empty parameter from the data, e.g. `min(Vd_stress) / 1.8`) |
 | outputs | the windows, tables and report the workflow produces |
@@ -32,6 +32,7 @@ Every workflow with parameters starts with its **configuration window**, before 
 | `choice` | a drop-down list of the `choices` | the chosen one |
 | `files` | a drop-down list of the HDF5 files of the data folders, with a check box each and a filter (lot, test plan, name); several may be chosen | the list of paths |
 | `table` | a table with one row per item and one column per setting (each column one of the types above, files included); **Add a row**, ✕ removes one; a files column has an **Every row** list above the rows that sets the same files on all of them | the list of rows |
+| `comparison` | before and after HDF5 files, the wafers and devices common to both with associations for names found on one side only, and the parameters to compare (extractions or points of curves): see [HTS / stress voiding](hts) | `{before, after, wafers, devices, skip_wafers, skip_devices, checks}` |
 
 **Defaults** restores the values the workflow was written with. The configuration you last used with a workflow comes back the next time you run it (in this browser). **Next: check and run ›** opens the run dialog, which shows the configuration; **Change the configuration…** goes back to it. A file chosen in a configuration that is no longer in the data folders is shown as *not found*.
 
