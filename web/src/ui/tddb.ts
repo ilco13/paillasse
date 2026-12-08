@@ -125,12 +125,13 @@ export class TddbView implements WinView {
     el.append(h("div", {class: "section"}, "Acceleration models, side by side"), mt)
     const ramp = r.mode === "RAMP", ccs = r.mode === "CCS"
     const useHead = ramp ? `VBD at ${r.use.ppm} ppm` : `t at use (${r.use.ppm} ppm, ${r.use.V} V, ${r.use.area_cm2} cm²)`
-    const lt = h("table", {class: "grid"}, h("tr", {}, ...["lot", "n / fail", "factor", `factor CI`, ramp ? "VBD63 (V)" : "η at V ref (s)", ...(ccs ? ["Qbd63 (C/cm²)"] : []), useHead, "CI"].map(c => h("th", {}, c))))
+    const lt = h("table", {class: "grid"}, h("tr", {}, ...["lot", "n / fail", "factor", `factor CI`, ramp ? "VBD63 (V)" : "η at V ref (s)", ...(ccs ? ["Qbd63 (C/cm²)"] : []), useHead, "CI (Wald)", "CI (likelihood ratio)"].map(c => h("th", {}, c))))
     for (const l of r.lots) lt.append(h("tr", {class: l.lot === r.worst_lot ? "failed" : ""}, h("td", {}, l.lot + (l.lot === r.worst_lot ? " (worst)" : "")),
       h("td", {}, `${l.n} / ${l.n_fail}`), h("td", {class: "num"}, `×${fmt(l.factor)}`), h("td", {class: "num"}, `${fmt(l.factor_ci[0])} – ${fmt(l.factor_ci[1])}`),
       h("td", {class: "num"}, fmt(l.eta_at_Vref_s)), ...(ccs ? [h("td", {class: "num"}, fmt(l.Qbd63_C_cm2))] : []),
       h("td", {class: "num"}, ramp ? `${fmt(l.t_use_s)} V` : `${fmt(l.t_use_s)} s (${fmt(l.t_use_s / 3.156e7)} y)`),
-      h("td", {class: "num"}, `${fmt(l.t_use_ci[0])} – ${fmt(l.t_use_ci[1])} ${r.unit}`)))
+      h("td", {class: "num"}, `${fmt(l.t_use_ci[0])} – ${fmt(l.t_use_ci[1])} ${r.unit}`),
+      h("td", {class: "num", "data-col": "lr"}, l.t_use_ci_lr ? `${fmt(l.t_use_ci_lr[0])} – ${fmt(l.t_use_ci_lr[1])} ${r.unit}` : "—")))
     el.append(h("div", {class: "section"}, "Per-lot offsets and lifetimes"), lt)
     el.append(h("div", {class: "section"}, "JEDEC compliance"))
     for (const c of r.checks) el.append(h("div", {class: "check"}, h("span", {class: `st ${c.status}`}, c.status),
@@ -226,8 +227,8 @@ export class TddbView implements WinView {
         rows: [["β (common)", r.beta, r.beta_ci], ["β, likelihood ratio", r.beta, r.beta_ci_lr],
           ...(r.accel_param ? [[`${r.accel} ${r.accel_param.name}`, r.accel_param.value, r.accel_param.ci]] : []),
           ["devices / failures", `${r.n} / ${r.n_fail}`, ""]]},
-      {title: "TDDB per-lot offsets and lifetimes", columns: ["lot", "factor", "factor CI", `t use (s), ${r.use.ppm} ppm at ${r.use.V} V, ${r.use.area_cm2} cm²`, "CI (s)"],
-        rows: r.lots.map((l: any) => [l.lot + (l.lot === r.worst_lot ? " (worst)" : ""), l.factor, l.factor_ci, l.t_use_s, l.t_use_ci])},
+      {title: "TDDB per-lot offsets and lifetimes", columns: ["lot", "factor", "factor CI", `t use (s), ${r.use.ppm} ppm at ${r.use.V} V, ${r.use.area_cm2} cm²`, "CI Wald (s)", "CI likelihood ratio (s)"],
+        rows: r.lots.map((l: any) => [l.lot + (l.lot === r.worst_lot ? " (worst)" : ""), l.factor, l.factor_ci, l.t_use_s, l.t_use_ci, l.t_use_ci_lr ?? ""])},
       {title: "TDDB acceleration models", columns: ["model", "AIC", "ΔAIC", "β", "parameter"],
         rows: r.models.map((m: any) => [m.accel, m.aic, m.delta_aic, m.beta, m.param])},
     ]

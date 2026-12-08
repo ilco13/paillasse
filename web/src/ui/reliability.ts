@@ -90,9 +90,10 @@ const EM: Mech = {
         ["material", r.material], ["data", `${r.n} lines, ${r.n_fail} failures, ${r.n - r.n_fail} survivors; ${r.conditions.length} conditions (j, T)`]]))
     for (const w of r.warnings) el.append(h("div", {class: "warn-text"}, w))
     el.append(h("div", {class: "section"}, `Per-lot lifetimes (${r.use.lines} lines, ${r.use.ppm} ppm at ${r.use.j} MA/cm², ${r.use.T} °C)`),
-      table(["lot", "n / fail", "factor", "t50 at reference", "CI", "t at use", "CI"],
+      table(["lot", "n / fail", "factor", "t50 at reference", "CI", "t at use", "CI (Wald)", "CI (likelihood ratio)"],
         r.lots.map((l: any) => [l.lot + (l.lot === r.worst_lot ? " (worst)" : ""), `${l.n} / ${l.n_fail}`, `×${fmt(l.factor)}`,
-          `${fmt(l.t50_ref_h)} h`, ci(l.t50_ci), yrs(l.t_use_h * 3600), l.t_use_ci ? `${yrs(l.t_use_ci[0] * 3600)} – ${yrs(l.t_use_ci[1] * 3600)}` : ""]),
+          `${fmt(l.t50_ref_h)} h`, ci(l.t50_ci), yrs(l.t_use_h * 3600), l.t_use_ci ? `${yrs(l.t_use_ci[0] * 3600)} – ${yrs(l.t_use_ci[1] * 3600)}` : "",
+          l.t_use_ci_lr ? `${yrs(l.t_use_ci_lr[0] * 3600)} – ${yrs(l.t_use_ci_lr[1] * 3600)}` : "—"]),
         i => r.lots[i].lot === r.worst_lot ? "failed" : ""))
     checksBlock(el, r.checks)
   },
@@ -138,8 +139,8 @@ const EM: Mech = {
   tables: r => [
     {title: "EM model (lognormal, Black's law)", columns: ["quantity", "value", "CI"],
       rows: [["σ", r.params.sigma.value, r.params.sigma.ci], ["n", r.params.n.value, r.params.n.ci ?? "fixed"], ["Ea (eV)", r.params.Ea.value, r.params.Ea.ci ?? "fixed"]]},
-    {title: `EM per-lot lifetimes (${r.use.lines} lines, ${r.use.ppm} ppm, ${r.use.j} MA/cm², ${r.use.T} °C)`, columns: ["lot", "t50 ref (h)", "t at use (h)", "CI (h)"],
-      rows: r.lots.map((l: any) => [l.lot + (l.lot === r.worst_lot ? " (worst)" : ""), l.t50_ref_h, l.t_use_h, l.t_use_ci])},
+    {title: `EM per-lot lifetimes (${r.use.lines} lines, ${r.use.ppm} ppm, ${r.use.j} MA/cm², ${r.use.T} °C)`, columns: ["lot", "t50 ref (h)", "t at use (h)", "CI Wald (h)", "CI likelihood ratio (h)"],
+      rows: r.lots.map((l: any) => [l.lot + (l.lot === r.worst_lot ? " (worst)" : ""), l.t50_ref_h, l.t_use_h, l.t_use_ci, l.t_use_ci_lr ?? ""])},
   ],
 }
 

@@ -154,7 +154,7 @@ def analyse(curves: list[dict], jedec: dict, options: dict) -> dict:
     lj_use = math.log((float(o["use_j"]) - o["jcrit"]) / (j_ref - o["jcrit"])) if float(o["use_j"]) > o["jcrit"] else float("nan")
     ix_use = 1 / (K_B * (float(o["use_T"]) + 273.15)) - 1 / (K_B * (T_ref + 273.15))
     off_use = (0 if fit_n else -float(o["n"]) * lj_use) + (0 if fit_ea else float(o["Ea"]) * ix_use)
-    lot_rows = []
+    lot_rows, disagree = [], []
     for gi, lot in enumerate(lots):
         x = np.zeros(len(names))
         x[gi] = 1.0
@@ -165,12 +165,21 @@ def analyse(curves: list[dict], jedec: dict, options: dict) -> dict:
             x[names.index("Ea")] = ix_use
         t50, lo50, hi50 = ft.log_quantile(x_ref, 0.0, 0.5, level)
         tu, lou, hiu = ft.log_quantile(x, off_use, p_line, level)
+        lr_q = ft.lr_log_quantile(x, off_use, p_line, level, (lou, hiu)) if math.isfinite(tu) else None
+        if stats.intervals_disagree((lou, hiu), lr_q):
+            disagree.append(lot)
         m = [r for r in sel if (r["lot"] == lot or not o["per_lot"])]
         lot_rows.append({"lot": lot, "n": len(m), "n_fail": sum(r["failed"] for r in m),
                          "t50_ref_h": math.exp(t50), "t50_ci": [math.exp(lo50), math.exp(hi50)],
                          "factor": math.exp(ft.b[gi] - ft.b[0]),
-                         "t_use_h": math.exp(tu), "t_use_ci": [math.exp(lou), math.exp(hiu)]})
-    worst = min(lot_rows, key=lambda r: r["t_use_ci"][0])["lot"] if len(lot_rows) > 1 else None
+                         "t_use_h": math.exp(tu), "t_use_ci": [math.exp(lou), math.exp(hiu)],
+                         "t_use_ci_lr": [math.exp(lr_q[0]), math.exp(lr_q[1])] if lr_q else None})
+    worst = min(lot_rows, key=lambda r: min(r["t_use_ci"][0], (r["t_use_ci_lr"] or r["t_use_ci"])[0]))["lot"] if len(lot_rows) > 1 else None
+    if disagree:
+        warnings.append(f"Wald and likelihood-ratio intervals on the lifetime at use disagree ({', '.join(map(str, disagree))}; "
+                        f"{sum(r['failed'] for r in sel)} failures): use the likelihood-ratio interval.")
+    if ft.warning:
+        warnings.append(f"Fit: {ft.warning}.")
 
     # lognormal plot per (lot, condition)
     plot = []

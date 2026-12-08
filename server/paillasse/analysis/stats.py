@@ -6,8 +6,11 @@ with z standard smallest-extreme-value (Weibull, s = 1/beta) or standard normal 
 
 - One model shared by all groups (lots or splits): same shape and same acceleration;
   each group gets its own offset on the log time scale (per-lot offsets).
-- Wald intervals from the observed information, a likelihood-ratio interval for the shape,
-  and a warning when the two disagree.
+- Analytic gradient and Hessian of the censored likelihood (ls_nll): the fit converges to the
+  optimum, and the covariance is the inverse of the exact observed information; a warning when
+  that matrix is not positive definite.
+- Wald intervals, and likelihood-ratio (profile) intervals for the shape and for any quantile
+  such as the lifetime at use conditions, with a warning when the two disagree.
 - Model selection by AIC, with the runner-up shown.
 """
 
@@ -35,6 +38,150 @@ def _z_logpdf_logsf(dist: str, z):
     return stats.norm.logpdf(z), stats.norm.logsf(z)
 
 
+def _z_derivs(dist: str, z, failed):
+    """First and second derivatives in z of log f(z) (failures) or log S(z) (censored)."""
+    if dist == "weibull":
+        ez = np.exp(np.clip(z, -700, 700))
+        return np.where(failed, 1 - ez, -ez), -ez
+    h = np.exp(stats.norm.logpdf(z) - stats.norm.logsf(z))  # hazard of the standard normal
+    return np.where(failed, -z, -h), np.where(failed, -1.0, -h * (h - z))
+
+
+def ls_nll(th, lt, failed, X, off, dist, need=2):
+    """Negative log-likelihood of the location-scale model ln t = X b + off + s z, s = exp(log_s),
+    th = [log_s, b...], with its analytic gradient and Hessian (need = 0, 1 or 2)."""
+    log_s, b = th[0], th[1:]
+    if not -50 < log_s < 50:
+        return np.inf if need == 0 else (np.inf, np.zeros(th.size)) if need == 1 else (np.inf, np.zeros(th.size), np.eye(th.size))
+    s = math.exp(log_s)
+    with np.errstate(all="ignore"):
+        z = (lt - X @ b - off) / s
+        lpdf, lsf = _z_logpdf_logsf(dist, z)
+        nll = -float(np.sum(np.where(failed, lpdf - log_s - lt, lsf)))
+        if need == 0:
+            return nll if np.isfinite(nll) else np.inf
+        g1, g2 = _z_derivs(dist, z, failed)
+    bad = (np.inf, np.zeros(th.size)) if need == 1 else (np.inf, np.zeros(th.size), np.eye(th.size))
+    if not np.isfinite(nll):
+        return bad
+    with np.errstate(all="ignore"):
+        # d l / d mu = -g1/s ; d l / d log_s = -g1 z - [failed]
+        dmu = -g1 / s
+        dls = -g1 * z - failed
+        grad = -np.concatenate([[dls.sum()], X.T @ dmu])
+        if not np.all(np.isfinite(grad)):
+            return bad
+        if need == 1:
+            return nll, grad
+        hmm = g2 / s ** 2
+        hml = (g2 * z + g1) / s
+        hll = g2 * z * z + g1 * z
+        k = th.size
+        H = np.empty((k, k))
+        H[0, 0] = hll.sum()
+        H[0, 1:] = H[1:, 0] = X.T @ hml
+        H[1:, 1:] = (X * hmm[:, None]).T @ X
+    if not np.all(np.isfinite(H)):
+        return bad
+    return nll, grad, -H
+
+
+def ls_fit(lt, failed, X, off, dist, x0):
+    """Maximum likelihood with the analytic gradient (BFGS), polished by Newton steps on the
+    analytic Hessian. Returns (theta, nll, cov, warning or None)."""
+    f = lambda th: ls_nll(th, lt, failed, X, off, dist, 1)
+    res = optimize.minimize(f, x0, jac=True, method="BFGS", options={"gtol": 1e-9, "maxiter": 5000})
+    th = res.x
+    nll, g, H = ls_nll(th, lt, failed, X, off, dist)
+    for _ in range(20):  # Newton with step halving: a precise optimum for the intervals
+        try:
+            step = np.linalg.solve(H, g)
+        except np.linalg.LinAlgError:
+            break
+        t = 1.0
+        while t > 1e-6:
+            cand = th - t * step
+            n2 = ls_nll(cand, lt, failed, X, off, dist, 0)
+            if np.isfinite(n2) and n2 <= nll:
+                break
+            t /= 2
+        if t <= 1e-6:
+            break
+        th = cand
+        nll, g, H = ls_nll(th, lt, failed, X, off, dist)
+        if np.max(np.abs(g)) < 1e-10:
+            break
+    warn = None
+    ev = np.linalg.eigvalsh(H)
+    if not np.all(ev > 1e-12 * max(1.0, float(np.abs(ev).max()))):
+        warn = ("the information matrix is not positive definite (too few failures, or parameters that "
+                "the data cannot separate): Wald intervals are unreliable, use the likelihood-ratio ones")
+        cov = np.linalg.pinv(H)
+    else:
+        cov = np.linalg.inv(H)
+    return th, nll, cov, warn
+
+
+def lr_ci_linear(theta, nll_hat, lt, failed, X, off, dist, x, k_scale, offset_q, level=0.95, wald=None):
+    """Profile-likelihood interval on q = x . b + offset_q + s * k_scale (for instance ln t_p at
+    use conditions: k_scale = z_p): the values of q where the profile log-likelihood is
+    chi2(1)/2 below its maximum. One coefficient b_j (x_j != 0) is eliminated by the constraint;
+    the others and log_s are re-fitted (warm starts) and the edges found by Brent's method."""
+    x = np.asarray(x, float)
+    j = int(np.argmax(np.abs(x)))
+    if x[j] == 0:
+        return None
+    crit = stats.chi2.ppf(level, 1) / 2
+    keep = [i for i in range(x.size) if i != j]
+    q_hat = float(x @ theta[1:] + offset_q + math.exp(theta[0]) * k_scale)
+    starts: dict[float, np.ndarray] = {q_hat: np.concatenate([[theta[0]], theta[1:][keep]])}
+
+    def full(r, q):
+        b = np.empty(x.size)
+        b[keep] = r[1:]
+        b[j] = (q - offset_q - math.exp(r[0]) * k_scale - x[keep] @ r[1:]) / x[j]
+        return np.concatenate([[r[0]], b])
+
+    def prof(q):
+        r0 = starts[min(starts, key=lambda k: abs(k - q))]
+        # chain rule for the gradient: b_j depends on the free parameters through the constraint
+        def f(r):
+            th = full(r, q)
+            v, g = ls_nll(th, lt, failed, X, off, dist, 1)
+            gb = g[1:]
+            gr = np.empty(r.size)
+            gr[0] = g[0] + gb[j] * (-math.exp(r[0]) * k_scale / x[j])
+            gr[1:] = gb[keep] + gb[j] * (-x[keep] / x[j])
+            return v, gr
+        res = optimize.minimize(f, r0, jac=True, method="BFGS", options={"gtol": 1e-7, "maxiter": 2000})
+        starts[float(q)] = res.x
+        return res.fun - nll_hat - crit
+
+    half = (wald[1] - wald[0]) / 2 if wald else 1.0
+    def edge(direction):
+        lo, step = q_hat, max(half, 1e-3)
+        hi = q_hat + direction * step
+        n = 0
+        while prof(hi) < 0 and n < 12:
+            lo, step = hi, step * 2
+            hi = q_hat + direction * step
+            n += 1
+        if prof(hi) < 0:
+            return float("-inf") if direction < 0 else float("inf")
+        return float(optimize.brentq(prof, min(lo, hi), max(lo, hi), xtol=1e-6))
+
+    return edge(-1), edge(+1)
+
+
+def intervals_disagree(wald, lr, tol=0.2) -> bool:
+    """Wald and LR intervals (on a log scale) disagree when an edge moves by more than tol of the
+    Wald half-width."""
+    if lr is None:
+        return False
+    half = max((wald[1] - wald[0]) / 2, 1e-12)
+    return any(not math.isfinite(b) or abs(a - b) > tol * half for a, b in zip(wald, lr))
+
+
 def quantile_z(dist: str, p: float) -> float:
     return math.log(-math.log(1 - p)) if dist == "weibull" else float(stats.norm.ppf(p))
 
@@ -55,33 +202,18 @@ def _unpack(theta, ng, has_acc):
     return log_s, a, p
 
 
+def design(d: LifeData, accel: str | None, vref: float) -> np.ndarray:
+    """The model's design matrix: one column per group (its offset on ln t), then the
+    acceleration term, which is linear in its parameter."""
+    X = np.zeros((d.t.size, len(d.groups) + (1 if accel else 0)))
+    X[np.arange(d.t.size), d.group] = 1.0
+    if accel:
+        X[:, -1] = ACCEL[accel](np.asarray(d.v, float), vref, 1.0)
+    return X
+
+
 def negloglik(theta, d: LifeData, dist: str, accel: str | None, vref: float) -> float:
-    ng = len(d.groups)
-    log_s, a, p = _unpack(theta, ng, accel is not None)
-    s = math.exp(log_s)
-    mu = a[d.group] + (ACCEL[accel](d.v, vref, p) if accel else 0.0)
-    lt = np.log(d.t)
-    z = (lt - mu) / s
-    lpdf, lsf = _z_logpdf_logsf(dist, z)
-    ll = np.where(d.failed, lpdf - log_s - lt, lsf)
-    return -float(np.sum(ll))
-
-
-def _hessian(f, x, h=1e-4):
-    n = x.size
-    H = np.zeros((n, n))
-    fx = f(x)
-    for i in range(n):
-        for j in range(i, n):
-            ei = np.zeros(n)
-            ej = np.zeros(n)
-            ei[i] = h
-            ej[j] = h
-            if i == j:
-                H[i, i] = (f(x + ei) - 2 * fx + f(x - ei)) / h**2
-            else:
-                H[i, j] = H[j, i] = (f(x + ei + ej) - f(x + ei - ej) - f(x - ei + ej) + f(x - ei - ej)) / (4 * h * h)
-    return H
+    return ls_nll(np.asarray(theta, float), np.log(d.t), np.asarray(d.failed, bool), design(d, accel, vref), 0.0, dist, 0)
 
 
 @dataclass
@@ -93,6 +225,7 @@ class Fit:
     cov: np.ndarray
     nll: float
     data: LifeData
+    warning: str | None = None
 
     @property
     def k(self) -> int:
@@ -115,27 +248,28 @@ class Fit:
             return math.exp(-hi), math.exp(-lo)
         return math.exp(lo), math.exp(hi)
 
+    def quantile_row(self, p: float, group: int, v: float, area_ratio: float = 1.0):
+        """ln t_p = x . b + s * k: the row x and the scale factor k, with Poisson area scaling
+        (Weibull) A_test/A_use = area_ratio: eta_use = eta * (A_test/A_use)^(1/beta)."""
+        x = np.zeros(self.theta.size - 1)
+        x[group] = 1.0
+        if self.accel:
+            x[-1] = float(ACCEL[self.accel](np.array(float(v)), self.vref, 1.0))
+        k = quantile_z(self.dist, p) + (math.log(area_ratio) if self.dist == "weibull" else 0.0)
+        return x, k
+
     def log_quantile(self, p: float, group: int, v: float, area_ratio: float = 1.0):
-        """ln t_p for a group at stress v, with Poisson area scaling (Weibull) A_test/A_use = area_ratio."""
-        ng = len(self.data.groups)
+        """ln t_p for a group at stress v, and its gradient in theta (for the Wald interval)."""
+        x, k = self.quantile_row(p, group, v, area_ratio)
+        s = math.exp(self.theta[0])
+        return float(x @ self.theta[1:] + s * k), np.concatenate([[s * k], x])
 
-        def f(th):
-            log_s, a, pp = _unpack(th, ng, self.accel is not None)
-            s = math.exp(log_s)
-            mu = a[group] + (ACCEL[self.accel](np.array(v), self.vref, pp) if self.accel else 0.0)
-            if self.dist == "weibull":
-                mu = mu + s * math.log(area_ratio)  # eta_use = eta * (A_test/A_use)^(1/beta)
-            return float(mu + s * quantile_z(self.dist, p))
-
-        return f(self.theta), self._grad(f)
-
-    def _grad(self, f, h=1e-6):
-        g = np.zeros(self.theta.size)
-        for i in range(self.theta.size):
-            e = np.zeros(self.theta.size)
-            e[i] = h
-            g[i] = (f(self.theta + e) - f(self.theta - e)) / (2 * h)
-        return g
+    def lr_log_quantile(self, p: float, group: int, v: float, area_ratio: float = 1.0, level=0.95, wald=None):
+        """Profile-likelihood interval on ln t_p (robust with few failures)."""
+        x, k = self.quantile_row(p, group, v, area_ratio)
+        d = self.data
+        return lr_ci_linear(self.theta, self.nll, np.log(d.t), np.asarray(d.failed, bool), design(d, self.accel, self.vref),
+                            0.0, self.dist, x, k, 0.0, level, wald)
 
     def ci_log(self, val, grad, level=0.95):
         z = stats.norm.ppf(0.5 + level / 2)
@@ -153,17 +287,8 @@ def fit(d: LifeData, dist: str = "weibull", accel: str | None = None, vref: floa
         a0.append(float(np.mean(lt[m])) + 0.5 if m.any() else float(np.mean(lt)))
     x0 = np.array([math.log(0.5)] + a0 + ([0.0] if accel else []))
 
-    def f(th):
-        return negloglik(th, d, dist, accel, vref)
-
-    res = optimize.minimize(f, x0, method="BFGS", options={"gtol": 1e-7, "maxiter": 2000})
-    res = optimize.minimize(f, res.x, method="Nelder-Mead", options={"xatol": 1e-8, "fatol": 1e-10, "maxiter": 20000})
-    H = _hessian(f, res.x)
-    try:
-        cov = np.linalg.inv(H)
-    except np.linalg.LinAlgError:
-        cov = np.linalg.pinv(H)
-    return Fit(dist, accel, vref, res.x, cov, float(res.fun), d)
+    th, nll, cov, warn = ls_fit(lt, np.asarray(d.failed, bool), design(d, accel, vref), 0.0, dist, x0)
+    return Fit(dist, accel, vref, th, cov, nll, d, warn)
 
 
 def lr_shape_ci(ft: Fit, level=0.95, n_grid=41):
@@ -238,6 +363,8 @@ class LinFit:
     cov: np.ndarray  # covariance of [log_s, b...]
     nll: float
     n: int
+    warning: str | None = None
+    data: tuple | None = None  # (ln t, failed, X, offset) for likelihood-ratio intervals
 
     @property
     def theta(self) -> np.ndarray:
@@ -277,6 +404,12 @@ class LinFit:
         se = math.sqrt(max(float(grad @ self.cov @ grad), 0))
         return val, val - z * se, val + z * se
 
+    def lr_log_quantile(self, x: np.ndarray, offset: float, p: float, level=0.95, wald=None):
+        """Profile-likelihood interval on ln t_p for one covariate row (robust with few failures)."""
+        lt, failed, X, off = self.data
+        return lr_ci_linear(self.theta, self.nll, lt, failed, X, off, self.dist, np.asarray(x, float),
+                            quantile_z(self.dist, p), offset, level, wald)
+
 
 def fit_linear(t, failed, X, names, dist="lognormal", offset=None) -> LinFit:
     t = np.asarray(t, float)
@@ -285,24 +418,11 @@ def fit_linear(t, failed, X, names, dist="lognormal", offset=None) -> LinFit:
     off = np.zeros(t.size) if offset is None else np.asarray(offset, float)
     lt = np.log(t)
 
-    def nll(th):
-        log_s, b = th[0], th[1:]
-        s = math.exp(log_s)
-        z = (lt - X @ b - off) / s
-        lpdf, lsf = _z_logpdf_logsf(dist, z)
-        return -float(np.sum(np.where(failed, lpdf - log_s - lt, lsf)))
-
     b0, *_ = np.linalg.lstsq(X, lt - off, rcond=None)
     resid = lt - off - X @ b0
     x0 = np.concatenate([[math.log(max(float(np.std(resid)), 0.05))], b0])
-    res = optimize.minimize(nll, x0, method="BFGS", options={"gtol": 1e-8, "maxiter": 5000})
-    res = optimize.minimize(nll, res.x, method="Nelder-Mead", options={"xatol": 1e-9, "fatol": 1e-11, "maxiter": 40000})
-    H = _hessian(nll, res.x)
-    try:
-        cov = np.linalg.inv(H)
-    except np.linalg.LinAlgError:
-        cov = np.linalg.pinv(H)
-    return LinFit(dist, list(names), res.x[1:], float(res.x[0]), cov, float(res.fun), int(t.size))
+    th, nll, cov, warn = ls_fit(lt, failed, X, off, dist, x0)
+    return LinFit(dist, list(names), th[1:], float(th[0]), cov, nll, int(t.size), warn, (lt, failed, X, off))
 
 
 def probit(F):

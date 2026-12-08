@@ -109,7 +109,7 @@ def analyse(curves: list[dict], jedec: dict, options: dict) -> dict:
 
     # per-lot offsets: factor relative to the first lot, with CI
     ng = len(lots)
-    lot_rows = []
+    lot_rows, disagree = [], []
     use_v, area_ratio = float(opts["use_V"]), None
     areas = [r["area"] for r in rows_ok if r["area"]]
     a_test = float(np.median(areas)) if areas else 1.0
@@ -124,14 +124,24 @@ def analyse(curves: list[dict], jedec: dict, options: dict) -> dict:
         lo, hi, _ = ft.ci_log(rel, grad, level)
         lq, gq = ft.log_quantile(p_target, gi, use_v, area_ratio)
         qlo, qhi, _ = ft.ci_log(lq, gq, level)
+        lr_q = ft.lr_log_quantile(p_target, gi, use_v, area_ratio, level, (qlo, qhi))
+        if stats.intervals_disagree((qlo, qhi), lr_q):
+            disagree.append(g)
         eta_ref, geta = ft.log_quantile(1 - math.exp(-1), gi, vref)
         elo, ehi, _ = ft.ci_log(eta_ref, geta, level)
         m = d.group == gi
         lot_rows.append({"lot": g, "factor": math.exp(rel), "factor_ci": [math.exp(lo), math.exp(hi)],
                          "eta_at_Vref_s": math.exp(eta_ref), "eta_ci": [math.exp(elo), math.exp(ehi)],
                          "t_use_s": math.exp(lq), "t_use_ci": [math.exp(qlo), math.exp(qhi)],
+                         "t_use_ci_lr": [math.exp(lr_q[0]), math.exp(lr_q[1])] if lr_q else None,
                          "n": int(m.sum()), "n_fail": int(d.failed[m].sum())})
-    worst = min(lot_rows, key=lambda r: r["t_use_ci"][0])["lot"] if lot_rows else None
+    # the worst lot by the lower bound, the more cautious of the two intervals
+    worst = min(lot_rows, key=lambda r: min(r["t_use_ci"][0], (r["t_use_ci_lr"] or r["t_use_ci"])[0]))["lot"] if lot_rows else None
+    if disagree:
+        warnings.append(f"Wald and likelihood-ratio intervals on the lifetime at use disagree ({', '.join(map(str, disagree))}; "
+                        f"{n_fail} failures): use the likelihood-ratio interval.")
+    if ft.warning:
+        warnings.append(f"Fit: {ft.warning}.")
 
     acc_param = None
     if ft.accel:

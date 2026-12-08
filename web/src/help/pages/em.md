@@ -23,7 +23,7 @@ The fitted n and Ea are checked against the JEP122H range of the line's material
 
 ## Lifetime at use
 
-At use current density and temperature, for **N lines** and a **ppm** target: each line may fail with probability p so that N lines together reach the target, `1 − (1 − p)^N = ppm`. The lifetime is the p-quantile, with its confidence interval.
+At use current density and temperature, for **N lines** and a **ppm** target: each line may fail with probability p so that N lines together reach the target, `1 − (1 − p)^N = ppm`. The lifetime is the p-quantile, with its confidence interval. The lifetime has two intervals: **Wald** (from the curvature of the likelihood at its maximum) and **likelihood ratio** (the lifetimes the data do not reject, found by re-fitting the model with the lifetime held fixed). With few failures the Wald interval is too narrow: in a simulation with 4 failures of 12 devices, the 95 % Wald interval on a 0.1 % lifetime covered the true value 74 % of the time, the likelihood-ratio interval 90 %. When the two disagree a warning says to use the likelihood-ratio one, and the worst lot is chosen on the lower of the two lower bounds. The fit uses the exact derivatives of the likelihood; when the data cannot separate the parameters (for instance one voltage per lot) a warning says the Wald intervals are unreliable.
 
 ## Plots
 
