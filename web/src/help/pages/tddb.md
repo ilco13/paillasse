@@ -30,11 +30,15 @@ Each device gets a status, counted under **Status** in the results:
 - The common β is **checked** with a likelihood-ratio test against one β per voltage; a contradiction is a warning citing JESD263 A.9.
 - **Voltage acceleration**: exponential (γ), power law (n) and 1/V (G) are fitted side by side and ranked by AIC; the window uses the one you pick (exponential by default) and shows the best and the runner-up.
 - **Per-lot offsets** (on by default): one model for all lots, one offset per lot, so each lot gets its own lifetime with a confidence interval. The worst lot is highlighted. The lifetime has two intervals: **Wald** (from the curvature of the likelihood at its maximum) and **likelihood ratio** (the lifetimes the data do not reject, found by re-fitting the model with the lifetime held fixed). With few failures the Wald interval is too narrow: in a simulation with 4 failures of 12 devices, the 95 % Wald interval on a 0.1 % lifetime covered the true value 74 % of the time, the likelihood-ratio interval 90 %. When the two disagree a warning says to use the likelihood-ratio one, and the worst lot is chosen on the lower of the two lower bounds. The fit uses the exact derivatives of the likelihood; when the data cannot separate the parameters (for instance one voltage per lot) a warning says the Wald intervals are unreliable.
-- **Area scaling**: Poisson, from the tested area to the use area.
+- **Temperature acceleration**: when the selection holds several stress temperatures (attribute `T`, °C), an **Arrhenius** term is fitted with the others: ln η grows by Ea/k (1/T − 1/T ref). Ea is given with its interval, T ref is the median stress temperature, and the lifetime at use is at the **use °C** you set (empty: at T ref, with a warning). With one temperature there is no Ea: the lifetimes are at that temperature, and a use temperature that differs is said to be ignored. CVS only: CCS or ramps at several temperatures are refused (analyse one temperature at a time).
+- **Area scaling**: Poisson (weakest link), from the tested area to the use area: η ∝ A^(−1/β). When the selection holds several areas (attribute `area_cm2`), each device is fitted with **its own area** (reference: the median area), so small and large capacitors share one model; the Weibull plot shows each area's line.
+- A selection where some devices give a temperature or an area and others do not, while those values vary, is **refused** with the count to fix (Edit database), never pooled as if they were equal.
 
 ## Options (window bar)
 
-acceleration model · per-lot offsets · use V · use area (cm²) · ppm · confidence level · **JEDEC preset** (restores exponential, per-lot, 95 %).
+acceleration model · per-lot offsets · use V · use °C (used when the data hold several temperatures) · use area (cm²) · ppm · confidence level · **JEDEC preset** (restores exponential, per-lot, 95 %).
+
+With many conditions (lots × voltages × temperatures × areas) the Weibull plot legend has one entry per lot; hover a point for its voltage, temperature and area. A JEDEC condition is one voltage, temperature and area: the sampling-plan check counts devices per condition and lot.
 
 ## Results
 

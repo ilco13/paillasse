@@ -32,7 +32,7 @@ export interface ExtractionWin {
 }
 export interface TddbWin {
   id: string; kind: "tddb"; title: string; selection: string
-  options: {accel: string; per_lot: boolean; use_V: number; use_area: number; ppm: number; level: number; initial?: string}
+  options: {accel: string; per_lot: boolean; use_V: number; use_area: number; ppm: number; level: number; initial?: string; use_T?: number | null}
   overrides: Record<string, {t: number; failed: boolean}>
 }
 /** EM, degradation (HCI/BTI) and NVM analysis windows share one shape: options per mechanism. */

@@ -21,9 +21,9 @@ def tddb_checks(res: dict, jedec: dict, opts: dict) -> list[dict]:
     need_l = j["min_lots"]["value"]
     out.append(_chk("ok" if nl >= need_l else "warning", f"Lots: {nl} (minimum {need_l})", j["min_lots"], "min_lots"))
     per = {}
-    for r in res["rows"]:
-        per.setdefault((r["lot"], r["V"]), 0)
-        per[(r["lot"], r["V"])] += 1
+    for r in res["rows"]:  # a condition is a voltage, temperature and area: each is a cell of the plan
+        k = (r["lot"], r["V"], r.get("T") if res.get("Ea") else None, r.get("area") if res.get("area_fitted") else None)
+        per[k] = per.get(k, 0) + 1
     min_n = min(per.values()) if per else 0
     need_n = j["min_devices_per_condition"]["value"]
     out.append(_chk("ok" if min_n >= need_n else "warning",
@@ -59,8 +59,26 @@ def tddb_checks(res: dict, jedec: dict, opts: dict) -> list[dict]:
                      + (" — not per JEDEC" if far > limit else ""), j["max_extrapolation_ratio_V"], "max_extrapolation_ratio_V"))
     lvl = res["level"]
     out.append(_chk("info", f"Confidence level {lvl:.0%} two-sided", j["confidence_level"], "confidence_level"))
-    out.append(_chk("info", f"Area scaling: Poisson, test {res['use']['area_test_cm2']:g} cm² → use {res['use']['area_cm2']:g} cm²" if res['use']['area_cm2'] else "Area scaling: none (VBD on the tested area)",
-                     j["area_scaling"], "area_scaling"))
+    if res.get("area_fitted"):
+        txt = (f"Area scaling: Poisson, fitted with each device's area ({', '.join(f'{a:g}' for a in res['areas'])} cm², "
+               f"reference {res['area_ref_cm2']:g}) → use {res['use']['area_cm2']:g} cm²")
+    elif res['use']['area_cm2']:
+        txt = f"Area scaling: Poisson, test {res['use']['area_test_cm2']:g} cm² → use {res['use']['area_cm2']:g} cm²"
+    else:
+        txt = "Area scaling: none (VBD on the tested area)"
+    out.append(_chk("info", txt, j["area_scaling"], "area_scaling"))
+    temps = res.get("temperatures") or []
+    if res.get("Ea"):
+        e = res["Ea"]
+        tu = res["use"]["T"]
+        out.append({"status": "warning" if tu is not None and tu < min(temps) - 50 else "info",
+                    "text": f"Temperature acceleration: Arrhenius, Ea = {e['value']:.3f} eV [{e['ci'][0]:.3f}, {e['ci'][1]:.3f}] from "
+                            f"{len(temps)} temperatures ({', '.join(f'{t:g}' for t in temps)} °C) → use {tu:g} °C"
+                            + (" — more than 50 °C below the lowest stress temperature" if tu is not None and tu < min(temps) - 50 else ""),
+                    "clause": "JEP122H", "key": "temperature", "provisional": True})
+    elif temps:
+        out.append({"status": "info", "text": f"Temperature: one stress temperature ({temps[0]:g} °C), no temperature acceleration",
+                    "clause": "JEP122H", "key": "temperature", "provisional": True})
     cens = sum(1 for r in res["rows"] if not r["failed"])
     out.append({"status": "info", "text": f"Censored devices (no breakdown before end of test): {cens}", "clause": "", "key": "censoring",
                 "provisional": False})

@@ -22,6 +22,8 @@ from dataclasses import dataclass
 import numpy as np
 from scipy import optimize, stats
 
+K_B = 8.617333262e-5  # eV/K
+
 ACCEL = {
     # g(V) on ln(eta): each returns d(ln eta) relative to V_ref, parameter p
     "exponential": lambda v, vref, p: -p * (v - vref),
@@ -47,15 +49,18 @@ def _z_derivs(dist: str, z, failed):
     return np.where(failed, -z, -h), np.where(failed, -1.0, -h * (h - z))
 
 
-def ls_nll(th, lt, failed, X, off, dist, need=2):
-    """Negative log-likelihood of the location-scale model ln t = X b + off + s z, s = exp(log_s),
-    th = [log_s, b...], with its analytic gradient and Hessian (need = 0, 1 or 2)."""
+def ls_nll(th, lt, failed, X, off, dist, need=2, zo=0.0):
+    """Negative log-likelihood of the location-scale model ln t = X b + off + s (z - zo), s = exp(log_s),
+    th = [log_s, b...], with its analytic gradient and Hessian (need = 0, 1 or 2).
+    zo shifts the standardised variable per row: for Weibull, zo = ln(A/A_ref) is Poisson area
+    scaling (weakest link: F = 1 - exp(-(A/A_ref)(t/eta)^beta)), whose effect on ln t scales with s."""
     log_s, b = th[0], th[1:]
     if not -50 < log_s < 50:
         return np.inf if need == 0 else (np.inf, np.zeros(th.size)) if need == 1 else (np.inf, np.zeros(th.size), np.eye(th.size))
     s = math.exp(log_s)
     with np.errstate(all="ignore"):
-        z = (lt - X @ b - off) / s
+        u = (lt - X @ b - off) / s  # dz/dlog_s = -u
+        z = u + zo
         lpdf, lsf = _z_logpdf_logsf(dist, z)
         nll = -float(np.sum(np.where(failed, lpdf - log_s - lt, lsf)))
         if need == 0:
@@ -65,17 +70,17 @@ def ls_nll(th, lt, failed, X, off, dist, need=2):
     if not np.isfinite(nll):
         return bad
     with np.errstate(all="ignore"):
-        # d l / d mu = -g1/s ; d l / d log_s = -g1 z - [failed]
+        # d l / d mu = -g1/s ; d l / d log_s = -g1 u - [failed]
         dmu = -g1 / s
-        dls = -g1 * z - failed
+        dls = -g1 * u - failed
         grad = -np.concatenate([[dls.sum()], X.T @ dmu])
         if not np.all(np.isfinite(grad)):
             return bad
         if need == 1:
             return nll, grad
         hmm = g2 / s ** 2
-        hml = (g2 * z + g1) / s
-        hll = g2 * z * z + g1 * z
+        hml = (g2 * u + g1) / s
+        hll = g2 * u * u + g1 * u
         k = th.size
         H = np.empty((k, k))
         H[0, 0] = hll.sum()
@@ -86,13 +91,13 @@ def ls_nll(th, lt, failed, X, off, dist, need=2):
     return nll, grad, -H
 
 
-def ls_fit(lt, failed, X, off, dist, x0):
+def ls_fit(lt, failed, X, off, dist, x0, zo=0.0):
     """Maximum likelihood with the analytic gradient (BFGS), polished by Newton steps on the
     analytic Hessian. Returns (theta, nll, cov, warning or None)."""
-    f = lambda th: ls_nll(th, lt, failed, X, off, dist, 1)
+    f = lambda th: ls_nll(th, lt, failed, X, off, dist, 1, zo)
     res = optimize.minimize(f, x0, jac=True, method="BFGS", options={"gtol": 1e-9, "maxiter": 5000})
     th = res.x
-    nll, g, H = ls_nll(th, lt, failed, X, off, dist)
+    nll, g, H = ls_nll(th, lt, failed, X, off, dist, 2, zo)
     for _ in range(20):  # Newton with step halving: a precise optimum for the intervals
         try:
             step = np.linalg.solve(H, g)
@@ -101,14 +106,14 @@ def ls_fit(lt, failed, X, off, dist, x0):
         t = 1.0
         while t > 1e-6:
             cand = th - t * step
-            n2 = ls_nll(cand, lt, failed, X, off, dist, 0)
+            n2 = ls_nll(cand, lt, failed, X, off, dist, 0, zo)
             if np.isfinite(n2) and n2 <= nll:
                 break
             t /= 2
         if t <= 1e-6:
             break
         th = cand
-        nll, g, H = ls_nll(th, lt, failed, X, off, dist)
+        nll, g, H = ls_nll(th, lt, failed, X, off, dist, 2, zo)
         if np.max(np.abs(g)) < 1e-10:
             break
     warn = None
@@ -122,7 +127,7 @@ def ls_fit(lt, failed, X, off, dist, x0):
     return th, nll, cov, warn
 
 
-def lr_ci_linear(theta, nll_hat, lt, failed, X, off, dist, x, k_scale, offset_q, level=0.95, wald=None):
+def lr_ci_linear(theta, nll_hat, lt, failed, X, off, dist, x, k_scale, offset_q, level=0.95, wald=None, zo=0.0):
     """Profile-likelihood interval on q = x . b + offset_q + s * k_scale (for instance ln t_p at
     use conditions: k_scale = z_p): the values of q where the profile log-likelihood is
     chi2(1)/2 below its maximum. One coefficient b_j (x_j != 0) is eliminated by the constraint;
@@ -147,7 +152,7 @@ def lr_ci_linear(theta, nll_hat, lt, failed, X, off, dist, x, k_scale, offset_q,
         # chain rule for the gradient: b_j depends on the free parameters through the constraint
         def f(r):
             th = full(r, q)
-            v, g = ls_nll(th, lt, failed, X, off, dist, 1)
+            v, g = ls_nll(th, lt, failed, X, off, dist, 1, zo)
             gb = g[1:]
             gr = np.empty(r.size)
             gr[0] = g[0] + gb[j] * (-math.exp(r[0]) * k_scale / x[j])
@@ -193,6 +198,21 @@ class LifeData:
     group: np.ndarray  # int group index
     v: np.ndarray  # stress covariate (may be all equal)
     groups: list  # group names
+    temp: np.ndarray | None = None  # stress temperature (°C) per device: an Arrhenius term when given
+    tref: float = 0.0  # reference temperature (°C) of that term
+    zo: np.ndarray | float = 0.0  # ln(A/A_ref) per device: Poisson area scaling (Weibull)
+
+    def sub(self, m):
+        """The devices selected by a mask, with the same groups and references."""
+        return LifeData(self.t[m], self.failed[m], self.group[m], self.v[m], self.groups,
+                        None if self.temp is None else self.temp[m], self.tref,
+                        self.zo[m] if isinstance(self.zo, np.ndarray) else self.zo)
+
+
+def arrhenius(temp_c, tref_c):
+    """The Arrhenius column: 1/(k T) - 1/(k T_ref), T in °C. Its coefficient is Ea (eV): ln eta
+    grows by Ea/k (1/T - 1/T_ref), a lower temperature lives longer."""
+    return 1 / (K_B * (np.asarray(temp_c, float) + 273.15)) - 1 / (K_B * (float(tref_c) + 273.15))
 
 
 def _unpack(theta, ng, has_acc):
@@ -203,17 +223,21 @@ def _unpack(theta, ng, has_acc):
 
 
 def design(d: LifeData, accel: str | None, vref: float) -> np.ndarray:
-    """The model's design matrix: one column per group (its offset on ln t), then the
-    acceleration term, which is linear in its parameter."""
-    X = np.zeros((d.t.size, len(d.groups) + (1 if accel else 0)))
+    """The model's design matrix: one column per group (its offset on ln t), the Arrhenius term
+    when temperatures are given (coefficient Ea), then the voltage acceleration term, which is
+    linear in its parameter (always last)."""
+    ea = d.temp is not None
+    X = np.zeros((d.t.size, len(d.groups) + (1 if ea else 0) + (1 if accel else 0)))
     X[np.arange(d.t.size), d.group] = 1.0
+    if ea:
+        X[:, len(d.groups)] = arrhenius(d.temp, d.tref)
     if accel:
         X[:, -1] = ACCEL[accel](np.asarray(d.v, float), vref, 1.0)
     return X
 
 
 def negloglik(theta, d: LifeData, dist: str, accel: str | None, vref: float) -> float:
-    return ls_nll(np.asarray(theta, float), np.log(d.t), np.asarray(d.failed, bool), design(d, accel, vref), 0.0, dist, 0)
+    return ls_nll(np.asarray(theta, float), np.log(d.t), np.asarray(d.failed, bool), design(d, accel, vref), 0.0, dist, 0, d.zo)
 
 
 @dataclass
@@ -248,28 +272,37 @@ class Fit:
             return math.exp(-hi), math.exp(-lo)
         return math.exp(lo), math.exp(hi)
 
-    def quantile_row(self, p: float, group: int, v: float, area_ratio: float = 1.0):
+    @property
+    def ea_index(self) -> int | None:
+        """Index of Ea in theta, when the model has an Arrhenius term."""
+        return 1 + len(self.data.groups) if self.data.temp is not None else None
+
+    def quantile_row(self, p: float, group: int, v: float, area_ratio: float = 1.0, temp: float | None = None):
         """ln t_p = x . b + s * k: the row x and the scale factor k, with Poisson area scaling
-        (Weibull) A_test/A_use = area_ratio: eta_use = eta * (A_test/A_use)^(1/beta)."""
+        (Weibull) A_ref/A_use = area_ratio: eta_use = eta * (A_ref/A_use)^(1/beta), and the
+        temperature temp (°C; the reference temperature when None)."""
         x = np.zeros(self.theta.size - 1)
         x[group] = 1.0
+        if self.data.temp is not None:
+            x[len(self.data.groups)] = float(arrhenius(self.data.tref if temp is None else temp, self.data.tref))
         if self.accel:
             x[-1] = float(ACCEL[self.accel](np.array(float(v)), self.vref, 1.0))
         k = quantile_z(self.dist, p) + (math.log(area_ratio) if self.dist == "weibull" else 0.0)
         return x, k
 
-    def log_quantile(self, p: float, group: int, v: float, area_ratio: float = 1.0):
+    def log_quantile(self, p: float, group: int, v: float, area_ratio: float = 1.0, temp: float | None = None):
         """ln t_p for a group at stress v, and its gradient in theta (for the Wald interval)."""
-        x, k = self.quantile_row(p, group, v, area_ratio)
+        x, k = self.quantile_row(p, group, v, area_ratio, temp)
         s = math.exp(self.theta[0])
         return float(x @ self.theta[1:] + s * k), np.concatenate([[s * k], x])
 
-    def lr_log_quantile(self, p: float, group: int, v: float, area_ratio: float = 1.0, level=0.95, wald=None):
+    def lr_log_quantile(self, p: float, group: int, v: float, area_ratio: float = 1.0, level=0.95, wald=None,
+                        temp: float | None = None):
         """Profile-likelihood interval on ln t_p (robust with few failures)."""
-        x, k = self.quantile_row(p, group, v, area_ratio)
+        x, k = self.quantile_row(p, group, v, area_ratio, temp)
         d = self.data
         return lr_ci_linear(self.theta, self.nll, np.log(d.t), np.asarray(d.failed, bool), design(d, self.accel, self.vref),
-                            0.0, self.dist, x, k, 0.0, level, wald)
+                            0.0, self.dist, x, k, 0.0, level, wald, d.zo)
 
     def ci_log(self, val, grad, level=0.95):
         z = stats.norm.ppf(0.5 + level / 2)
@@ -285,9 +318,9 @@ def fit(d: LifeData, dist: str = "weibull", accel: str | None = None, vref: floa
     for gi in range(ng):
         m = d.group == gi
         a0.append(float(np.mean(lt[m])) + 0.5 if m.any() else float(np.mean(lt)))
-    x0 = np.array([math.log(0.5)] + a0 + ([0.0] if accel else []))
+    x0 = np.array([math.log(0.5)] + a0 + ([0.5] if d.temp is not None else []) + ([0.0] if accel else []))
 
-    th, nll, cov, warn = ls_fit(lt, np.asarray(d.failed, bool), design(d, accel, vref), 0.0, dist, x0)
+    th, nll, cov, warn = ls_fit(lt, np.asarray(d.failed, bool), design(d, accel, vref), 0.0, dist, x0, d.zo)
     return Fit(dist, accel, vref, th, cov, nll, d, warn)
 
 
