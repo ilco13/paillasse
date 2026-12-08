@@ -37,13 +37,16 @@ def missing(reason: str, **method) -> Value:
 
 
 def _is_log_y(y: np.ndarray) -> bool:
-    y = y[np.isfinite(y)]
-    return y.size > 1 and bool(np.all(y > 0)) and y.max() / y.min() > 100
+    """The curve-level test: its positive values span more than 2 decades."""
+    y = y[np.isfinite(y) & (y > 0)]
+    return y.size > 1 and y.max() / y.min() > 100
 
 
 def _is_log_x(x: np.ndarray) -> bool:
-    x = x[np.isfinite(x)]
-    if x.size < 3 or not np.all(x > 0) or x.max() / x.min() <= 100:
+    """The curve-level test for x: its positive values are log-spaced over more than 2 decades
+    (a stress time starting at t = 0 still counts: only the pairs at t = 0 are then linear)."""
+    x = x[np.isfinite(x) & (x > 0)]
+    if x.size < 3 or x.max() / x.min() <= 100:
         return False
     r = np.diff(np.log10(np.sort(x)))
     r = r[r > 0]
@@ -51,13 +54,16 @@ def _is_log_x(x: np.ndarray) -> bool:
 
 
 def scale_modes(x: np.ndarray, y: np.ndarray, xmode: str = "auto", ymode: str = "auto") -> tuple[str, str]:
+    """Curve-level candidates. "log" means log wherever the two points involved are positive
+    (see pair_mode): one zero or negative point elsewhere on the curve does not change the rule."""
     xm = xmode if xmode != "auto" else ("log" if _is_log_x(x) else "lin")
     ym = ymode if ymode != "auto" else ("log" if _is_log_y(y) else "lin")
-    if xm == "log" and np.any(x <= 0):
-        xm = "lin"
-    if ym == "log" and np.any(y <= 0):
-        ym = "lin"
     return xm, ym
+
+
+def pair_mode(mode: str, a: float, b: float) -> str:
+    """The mode used between two points: log only when both are positive."""
+    return "log" if mode == "log" and a > 0 and b > 0 else "lin"
 
 
 def _t(v, mode):
@@ -66,6 +72,26 @@ def _t(v, mode):
 
 def _it(v, mode):
     return 10.0**v if mode == "log" else v
+
+
+def between(x0, xa, xb, ya, yb, xm="lin", ym="lin") -> tuple[float, str, str]:
+    """y at x0 between (xa, ya) and (xb, yb); returns (value, x mode used, y mode used)."""
+    pxm, pym = pair_mode(xm, xa, xb), pair_mode(ym, ya, yb)
+    if xb == xa:
+        return float(ya), pxm, pym
+    t = (_t(x0, pxm) - _t(xa, pxm)) / (_t(xb, pxm) - _t(xa, pxm))
+    return float(_it(_t(ya, pym) + t * (_t(yb, pym) - _t(ya, pym)), pym)), pxm, pym
+
+
+def crossing(y0, xa, xb, ya, yb, xm="lin", ym="lin") -> tuple[float, str, str]:
+    """x where the segment (xa, ya)-(xb, yb) crosses y0; returns (x, x mode used, y mode used)."""
+    pxm, pym = pair_mode(xm, xa, xb), pair_mode(ym, ya, yb)
+    if pym == "log" and y0 <= 0:
+        pym = "lin"
+    if yb == ya:
+        return float(xa), pxm, pym
+    t = (_t(y0, pym) - _t(ya, pym)) / (_t(yb, pym) - _t(ya, pym))
+    return float(_it(_t(xa, pxm) + t * (_t(xb, pxm) - _t(xa, pxm)), pxm)), pxm, pym
 
 
 def clean(x, y):
@@ -90,10 +116,8 @@ def value_at(x, y, x0: float, xmode="auto", ymode="auto") -> Value:
     if hit.size:
         return Value(float(y[hit[0]]), kind="measured", method=method)
     k = int(np.searchsorted(x, x0))
-    xa, xb = _t(x[k - 1 : k + 1], xm)
-    ya, yb = _t(y[k - 1 : k + 1], ym)
-    t = (_t(x0, xm) - xa) / (xb - xa)
-    return Value(float(_it(ya + t * (yb - ya), ym)), kind="interpolated", method=method)
+    v, method["xmode"], method["ymode"] = between(x0, x[k - 1], x[k], y[k - 1], y[k], xm, ym)
+    return Value(v, kind="interpolated", method=method)
 
 
 def x_at(x, y, y0: float, which: str = "first", near: float | None = None, xmode="auto", ymode="auto") -> Value:
@@ -102,28 +126,28 @@ def x_at(x, y, y0: float, which: str = "first", near: float | None = None, xmode
     if x.size < 2:
         return missing("too few points")
     xm, ym = scale_modes(x, y, xmode, ymode)
-    if ym == "log" and y0 <= 0:
-        ym = "lin"
     method = {"op": "x_at", "y": y0, "which": which, "xmode": xm, "ymode": ym}
-    ty, ty0, tx = _t(y, ym), _t(y0, ym), _t(x, xm)
-    d = ty - ty0
-    hits = []
-    for k in range(x.size):
-        if d[k] == 0:
-            hits.append((float(x[k]), "measured"))
-        elif k > 0 and d[k - 1] != 0 and np.sign(d[k - 1]) != np.sign(d[k]):
-            t = (ty0 - ty[k - 1]) / (ty[k] - ty[k - 1])
-            hits.append((float(_it(tx[k - 1] + t * (tx[k] - tx[k - 1]), xm)), "interpolated"))
-    if not hits:
+    s = np.sign(y - y0)  # a sign change in y is a sign change in log y too (both points positive)
+    zero = np.nonzero(s == 0)[0]
+    cross = np.nonzero(s[:-1] * s[1:] < 0)[0] + 1
+    ks = sorted([(int(k), "measured") for k in zero] + [(int(k), "interpolated") for k in cross])
+    if not ks:
         return missing("no crossing", **method)
+    hits = []
+    for k, kind in ks:
+        if kind == "measured":
+            hits.append((float(x[k]), kind, xm, ym))
+        else:
+            xv, pxm, pym = crossing(y0, x[k - 1], x[k], y[k - 1], y[k], xm, ym)
+            hits.append((xv, kind, pxm, pym))
     if which == "last":
-        xv, kind = hits[-1]
+        h = hits[-1]
     elif which == "nearest" and near is not None:
-        xv, kind = min(hits, key=lambda h: abs(h[0] - near))
+        h = min(hits, key=lambda h: abs(h[0] - near))
     else:
-        xv, kind = hits[0]
-    method["n_crossings"] = len(hits)
-    return Value(xv, kind=kind, method=method)
+        h = hits[0]
+    method.update(n_crossings=len(hits), xmode=h[2], ymode=h[3])
+    return Value(h[0], kind=h[1], method=method)
 
 
 def derivative(x, y) -> np.ndarray:

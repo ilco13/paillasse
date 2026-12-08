@@ -1,6 +1,8 @@
 // Expression and filter language (REQ-LANG-001..012). Parsed by Paillasse, never evaluated as
 // JavaScript. One language for X, Y, Y2, Filter, Secondary parameter, Group by and Style fields.
 
+import {interpAt, prepareCurve} from "./interp.ts"
+
 export type Node =
   | {k: "num"; v: number; at: number}
   | {k: "str"; v: string; at: number}
@@ -274,35 +276,13 @@ function smooth(y: Float64Array, n: number): Float64Array {
   return o
 }
 
-/** Interpolation rule shared with the server (REQ-EXT-010): bracketing points, log y when all
- * values are positive and span more than 2 decades, log x for log-spaced positive sweeps. */
+/** Interpolation rule shared with the server (REQ-EXT-010), see interp.ts. */
 export function valueAt(x: Float64Array, y: Float64Array, x0: number): number {
-  const idx = Array.from(x.keys()).filter(i => Number.isFinite(x[i]) && Number.isFinite(y[i])).sort((a, b) => x[a] - x[b])
-  if (idx.length === 0) throw new Missing("no points")
-  const xs = idx.map(i => x[i]), ys = idx.map(i => y[i])
-  if (x0 < xs[0] || x0 > xs[xs.length - 1]) throw new Missing("out of range")
-  const ylog = ys.every(v => v > 0) && Math.max(...ys) / Math.min(...ys) > 100
-  const xlog = xs.every(v => v > 0) && xs[xs.length - 1] / xs[0] > 100 && logSpaced(xs)
-  for (let k = 0; k < xs.length; k++) {
-    if (xs[k] === x0) return ys[k]
-    if (xs[k] > x0) {
-      const tx = (v: number) => xlog ? Math.log10(v) : v
-      const ty = (v: number) => ylog ? Math.log10(v) : v
-      const t = (tx(x0) - tx(xs[k - 1])) / (tx(xs[k]) - tx(xs[k - 1]))
-      const v = ty(ys[k - 1]) + t * (ty(ys[k]) - ty(ys[k - 1]))
-      return ylog ? 10 ** v : v
-    }
-  }
-  throw new Missing("out of range")
-}
-
-function logSpaced(xs: number[]): boolean {
-  const r: number[] = []
-  for (let i = 1; i < xs.length; i++) if (xs[i] > xs[i - 1]) r.push(Math.log10(xs[i]) - Math.log10(xs[i - 1]))
-  if (r.length < 2) return false
-  const m = r.reduce((a, b) => a + b, 0) / r.length
-  const s = Math.sqrt(r.reduce((a, b) => a + (b - m) ** 2, 0) / r.length)
-  return s < 0.25 * m
+  const p = prepareCurve(x, y)
+  if (p.xs.length === 0) throw new Missing("no points")
+  const v = interpAt(p, x0)
+  if (Number.isNaN(v)) throw new Missing("out of range")
+  return v
 }
 
 function reduceArr(v: Val, kind: "first" | "last" | "max" | "min" | "mean"): number {

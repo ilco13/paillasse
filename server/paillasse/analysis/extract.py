@@ -10,7 +10,7 @@ import math
 
 import numpy as np
 
-from .interp import Value, clean, derivative, missing, value_at, x_at
+from .interp import Value, clean, crossing, derivative, missing, pair_mode, scale_modes, value_at, x_at
 
 
 def vt_max_gm(vg, i, vd: float, refine: bool = True) -> Value:
@@ -148,7 +148,8 @@ def detect_event(x, y, criteria: list[dict], which: str = "first", direction: st
         elif kind == "min":
             idx = np.nonzero(a <= c["level"])[0]
             if idx.size:
-                hits.append((int(idx[-1] if which == "last" else idx[0]), kind, float(a[idx[0]])))
+                k = int(idx[-1] if which == "last" else idx[0])
+                hits.append((k, kind, float(a[k])))
         elif kind in ("jump_up", "jump_down"):
             r = c.get("ratio", 5.0)
             pers = int(c.get("persistence", 2))
@@ -187,12 +188,26 @@ def detect_event(x, y, criteria: list[dict], which: str = "first", direction: st
     k, crit, val = hits[-1] if which == "last" else hits[0]
     fired = sorted({h[1] for h in hits if h[0] == k})
     xe = float(x[k])
+    timing_method = "event point"
     if timing == "onset" and k > 0:
         xe = float(x[k - 1])
+        timing_method = "onset (previous point)"
     elif timing == "interp" and k > 0:
-        xe = float(math.sqrt(x[k - 1] * x[k])) if x[k - 1] > 0 else float((x[k - 1] + x[k]) / 2)
+        xm, ym = scale_modes(x, a)
+        level = next((c.get("level") for c in criteria if c["kind"] == crit), None)
+        if crit in ("max", "compliance", "hbd_level", "min") and level is not None:
+            # a level criterion: where the signal crosses the level between the bracketing points
+            lvl = level * (0.99 if crit == "compliance" else 1.0)
+            xe, pxm, pym = crossing(lvl, x[k - 1], x[k], a[k - 1], a[k], xm, ym)
+            timing_method = f"crossing of the level ({pxm} x, {pym} y)"
+        else:
+            # a jump, noise or slope event has no level: the middle of the interval, in the sweep's scale
+            pxm = pair_mode(xm, x[k - 1], x[k])
+            xe = float(math.sqrt(x[k - 1] * x[k])) if pxm == "log" else float((x[k - 1] + x[k]) / 2)
+            timing_method = f"middle of the interval ({pxm} x)"
     return {"event": True, "censored": False, "x": xe, "index": k, "criterion": crit, "criteria_fired": fired,
-            "value": val, "timing": timing, "x_bracket": [float(x[k - 1]) if k else None, float(x[k])]}
+            "value": val, "timing": timing, "timing_method": timing_method,
+            "x_bracket": [float(x[k - 1]) if k else None, float(x[k])]}
 
 
 # ---------------------------------------------------------------- recipes as data

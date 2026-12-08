@@ -10,6 +10,9 @@ import {
   styleMap, unitFor, visibleIds, VIRIDIS, type StyleMap,
 } from "../data.ts"
 import type {Glyph, Scene} from "./adapter.ts"
+import {aggregate} from "../lang/interp.ts"
+
+export {aggregate}
 
 export interface Built {
   scenes: {title: string; scene: Scene}[]
@@ -292,36 +295,6 @@ export function sceneKey(s: Scene, dark: boolean, extra: string) {
 
 /** Combine curves on a common x grid: exact when they share x, otherwise interpolated, only
  * where at least 2 curves overlap. */
-export function aggregate(cs: {x: number[]; y: number[]}[], xlog: boolean) {
-  let grid: number[]
-  const same = cs.length > 0 && cs.every(c => c.x.length === cs[0].x.length && c.x.every((v, i) => Math.abs(v - cs[0].x[i]) < 1e-12 * Math.max(1, Math.abs(v))))
-  if (same) grid = cs[0].x
-  else {
-    const lo = Math.max(...cs.map(c => Math.min(...c.x))), hi = Math.min(...cs.map(c => Math.max(...c.x)))
-    grid = []
-    if (hi > lo) for (let i = 0; i <= 60; i++) grid.push(xlog && lo > 0 ? 10 ** (Math.log10(lo) + (Math.log10(hi) - Math.log10(lo)) * i / 60) : lo + (hi - lo) * i / 60)
-  }
-  const cols = grid.map((gx, gi) => {
-    const v: number[] = []
-    for (const c of cs) {
-      if (same) { if (Number.isFinite(c.y[gi])) v.push(c.y[gi]); continue }
-      for (let i = 1; i < c.x.length; i++) {
-        const a = c.x[i - 1], b = c.x[i]
-        if ((a <= gx && gx <= b) || (b <= gx && gx <= a)) {
-          const t = b === a ? 0 : (gx - a) / (b - a)
-          const ya = c.y[i - 1], yb = c.y[i]
-          v.push(ya > 0 && yb > 0 && Math.max(ya, yb) / Math.min(ya, yb) > 10 ? 10 ** (Math.log10(ya) + t * (Math.log10(yb) - Math.log10(ya))) : ya + t * (yb - ya))
-          break
-        }
-      }
-    }
-    return v.sort((a, b) => a - b)
-  })
-  const q = (p: number) => cols.map(v => { if (v.length < 1) return NaN; const x = (v.length - 1) * p, i = Math.floor(x), f = x - i; return i + 1 < v.length ? v[i] + f * (v[i + 1] - v[i]) : v[i] })
-  const mean = cols.map(v => v.length ? v.reduce((a, b) => a + b, 0) / v.length : NaN)
-  const sd = cols.map((v, i) => v.length > 1 ? Math.sqrt(v.reduce((a, b) => a + (b - mean[i]) ** 2, 0) / (v.length - 1)) : 0)
-  return {x: grid, q, mean, sd, n: cols.map(v => v.length)}
-}
 
 // ------------------------------------------------------------------ box and cumulative distribution
 
