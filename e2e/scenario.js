@@ -603,7 +603,8 @@ function assert(c, msg) { if (!c) throw new Error("assertion failed: " + msg) }
 
   step(10, "TDDB at three temperatures and three areas, three lots: Ea and area scaling fitted with β, γ and the lot offsets")
   await p.bringToFront()
-  await p.keyboard.press("Control+o")
+  // the menu, not Ctrl+O: after the second user's page closes, the keyboard focus may not be back here
+  await p.click("[data-menu=File]"); await p.click("[data-cmd='data.selector']")
   await p.waitForSelector("[data-tab=files].on")
   await p.fill("[data-field=file-filter]", "TDDB_CVS_TA")
   await p.check(folder)
