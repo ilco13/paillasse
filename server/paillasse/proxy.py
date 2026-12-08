@@ -27,7 +27,10 @@ def make_proxy(backend: str, user: str, secret: str, identity_header: str, uploa
     session: dict = {}
 
     async def on_startup(_app):
-        session["s"] = aiohttp.ClientSession(auto_decompress=False, timeout=aiohttp.ClientTimeout(total=None))
+        # Idle backend connections are dropped well before the backend closes them itself
+        # (cli.py: timeout_keep_alive), so a pooled connection is never reused as it closes.
+        session["s"] = aiohttp.ClientSession(connector=aiohttp.TCPConnector(keepalive_timeout=2),
+                                             auto_decompress=False, timeout=aiohttp.ClientTimeout(total=None))
 
     async def on_cleanup(_app):
         await session["s"].close()
@@ -48,7 +51,12 @@ def make_proxy(backend: str, user: str, secret: str, identity_header: str, uploa
         url = backend + req.rel_url.path_qs
         body = await req.read()
         try:
-            return await forward(req, url, body)
+            try:
+                return await forward(req, url, body)
+            except aiohttp.ServerDisconnectedError:
+                if req.method not in ("GET", "HEAD"):
+                    raise
+                return await forward(req, url, body)  # a stale pooled connection: safe to resend a read
         except aiohttp.ClientConnectorError:
             return web.Response(status=503, text="Paillasse is starting or stopped: retry in a moment",
                                 headers={"Content-Security-Policy": CSP, "Retry-After": "2"})

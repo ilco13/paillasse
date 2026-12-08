@@ -97,7 +97,8 @@ async def _serve(cfg: Config, users: list[str], use_https: bool, open_chrome: bo
     backend_port = int(cfg.server.get("backend_port", 8765))
     proxy_port = int(cfg.server.get("proxy_port", 8443))
     app = create_app(cfg, secret)
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=backend_port, log_level="warning", ws="websockets-sansio"))
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=backend_port, log_level="warning", ws="websockets-sansio",
+                                           timeout_keep_alive=30))
     app.state.request_quit = lambda: setattr(server, "should_exit", True)
 
     ctx, spki = None, None
