@@ -305,6 +305,41 @@ function assert(c, msg) { if (!c) throw new Error("assertion failed: " + msg) }
   await shot(htsWins.find(w => w.title.startsWith("HTS Ioff") && w.type === "cdf").id, "3h-hts-cdf.png")
   for (const w of htsWins) await p.evaluate(id => window.__paillasse.dispatch("window.close", {id}), w.id)
 
+  step("7f", "graphs to PowerPoint, one slide per graph titled with the graph's title; a floating window minimised, exported, restored")
+  const gA = await openWin({kind: "graph", title: "Slide A: Id–Vg", selection: "meas=Id(Vg) L=0.1 die_x=0 die_y=0 lot=K2801", graph: {x: "Vg", y: "abs(Id)", ylog: true}})
+  assert((await drawn(gA)).n > 0, "graph A drawn")
+  const gB = await openWin({kind: "graph", title: "Slide B: Vt wafer maps", selection: "meas=Id(Vg) L=0.1 Vd=0.1 lot=K2801", graph: {type: "wafer", y: "Vt_maxgm"}})
+  assert((await drawn(gB)).maps === 3, "graph B: three wafer maps")
+  const groupButton = (id, sel) => p.evaluate(([id, sel]) => window.__paillasseData.app.dv.getPanel(id).group.element.querySelector(sel).click(), [id, sel])
+  await groupButton(gA, "[aria-label=float]")
+  await p.waitForTimeout(500)
+  await groupButton(gA, "[data-action=win-minimise]")
+  await p.waitForSelector(`.mdi-bar [data-minimised="${gA}"]`)
+  assert(!await p.locator(`[data-window="${gA}"]`).isVisible(), "the minimised window is hidden")
+  await p.click("[data-menu=File]"); await p.click("[data-cmd='report.export_graphs']")
+  await p.click(".dialog button:has-text('None')")
+  await p.check(`.dialog [data-win="${gA}"]`); await p.check(`.dialog [data-win="${gB}"]`)
+  const dlg = p.waitForEvent("download", {timeout: 120000})
+  await p.click("[data-action=export-graphs]")
+  const deck = await dlg
+  assert(/-graphs-.*\.pptx$/.test(deck.suggestedFilename()), "graphs file name " + deck.suggestedFilename())
+  await deck.saveAs(`${OUT}/graphs.pptx`)
+  const slides = JSON.parse(require("child_process").execFileSync(process.env.PAILLASSE_PYTHON || "python3", ["-c",
+    "import sys, json\nfrom pptx import Presentation\np = Presentation(sys.argv[1])\n" +
+    "import io\nfrom PIL import Image\n" +
+    "def ink(x):\n    im = Image.open(io.BytesIO(x.image.blob)).convert('L')\n    return round(sum(1 for v in im.getdata() if v < 200) / (im.width * im.height), 3)\n" +
+    "print(json.dumps([[s.shapes.title.text, [[round(x.width / p.slide_width, 2), ink(x)] for x in s.shapes if x.shape_type == 13]] for s in p.slides]))",
+    `${OUT}/graphs.pptx`]).toString())
+  assert(JSON.stringify(slides.map(s => s[0])) === JSON.stringify(["Slide A: Id–Vg", "Slide B: Vt wafer maps"]), "one slide per graph, titled: " + JSON.stringify(slides))
+  // [width / slide width, share of drawn (dark) pixels]: no blank picture, the minimised graph included
+  assert(slides[0][1].length === 1 && slides[0][1][0][0] > 0.4 && slides[1][1].length === 3 && slides.every(s => s[1].every(([, ink]) => ink > 0.01)),
+    "pictures: the minimised graph drawn, three wafer maps: " + JSON.stringify(slides))
+  await p.waitForSelector(`.mdi-bar [data-minimised="${gA}"]`)  // still minimised after the export
+  await p.click(`.mdi-bar [data-minimised="${gA}"]`)
+  await p.waitForSelector(".mdi-bar", {state: "detached"})
+  assert(await p.locator(`[data-window="${gA}"]`).isVisible(), "restored from the bar")
+  for (const id of [gA, gB]) await p.evaluate(id => window.__paillasse.dispatch("window.close", {id}), id)
+
   step(8, "report, close, reopen on a smaller screen")
   await p.click("[data-menu=File]"); await p.click("[data-cmd='report.export']")
   const dl = p.waitForEvent("download", {timeout: 90000})

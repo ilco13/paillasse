@@ -61,6 +61,7 @@ Extraction commands, one per recipe:
 {{command:window.dock}}
 {{command:window.mdi}}
 {{command:window.cascade}}
+{{command:window.restore_minimised}}
 {{command:window.tile}}
 {{command:window.fit}}
 

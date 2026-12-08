@@ -5,7 +5,7 @@ import {api, jobs} from "../api.ts"
 import {data, filterIds, selection, visibleIds, clearSelection} from "../data.ts"
 import {smartDefaults} from "../graphs/build.ts"
 import {defineCommand, registry, store, type GraphWin, type Win} from "../store.ts"
-import {app, cascade, dockWindow, emit, fitToScreen, floatWindow, mdi, moveFixed, setMdi, setTheme, tile, toggleFixed} from "./app.ts"
+import {app, cascade, dockWindow, emit, fitToScreen, floatWindow, mdi, minimisedGroups, moveFixed, restoreAllMinimised, setMdi, setTheme, tile, toggleFixed, unminimise} from "./app.ts"
 import {openDataSelector} from "./dataselector.ts"
 import {confirmDialog, dialog, dialogOpen, download, h, notifications, notifyListeners, promptDialog, toast} from "./dom.ts"
 import {newExtractionWin, RECIPES} from "./extraction.ts"
@@ -61,6 +61,7 @@ export function registerUiCommands(openWs: OpenFn, closeWs: () => Promise<void>,
     await wsMetaSet({private: a.value ? "1" : "0"}); app.ws!.private = a.value; emit("ws")
   }})
   C({name: "report.export", label: "Export PowerPoint report…", menu: "File", key: "Ctrl+P", enabled: needWs, run: () => exportReport()})
+  C({name: "report.export_graphs", label: "Export graphs to PowerPoint…", menu: "File", enabled: needWs, run: () => exportGraphs()})
   C({name: "workspace.close", label: "Close workspace", menu: "File", enabled: needWs, run: () => closeWs()})
   C({name: "app.quit", label: "Quit Paillasse", menu: "File", run: async () => {
     if (!(await confirmDialog("Quit", "Save, close the workspace and stop the Paillasse server?", "Quit"))) return
@@ -135,6 +136,7 @@ export function registerUiCommands(openWs: OpenFn, closeWs: () => Promise<void>,
   // Window
   C({name: "window.mdi", label: "Floating windows (MDI mode) on/off", menu: "Window", run: () => { setMdi(!mdi.on); toast(mdi.on ? "MDI mode: windows float over the desktop" : "Docked mode: windows are tiled") }})
   C({name: "window.cascade", label: "Cascade windows (floating)", menu: "Window", run: () => cascade()})
+  C({name: "window.restore_minimised", label: "Restore minimised windows", menu: "Window", enabled: () => minimisedGroups.size > 0, run: () => restoreAllMinimised()})
   C({name: "window.tile", label: "Tile windows (docked)", menu: "Window", run: () => { for (const id of store.doc.order) dockWindow(id, false); tile() }})
   C({name: "window.float", label: "Float the active window", enabled: () => !!activeWin(), run: () => floatWindow(app.activeWin)})
   C({name: "window.dock", label: "Dock the active window", enabled: () => !!activeWin(), run: () => dockWindow(app.activeWin)})
@@ -350,11 +352,7 @@ async function exportReport() {
     if (!pick.get(w.id)?.checked) continue
     const v = app.views.get(w.id)
     if (!v?.png) continue
-    // a window in a hidden tab is brought to the front so its plots have a size to draw at
-    const panel = app.dv?.getPanel(w.id)
-    if (panel && !panel.api.isVisible) { panel.api.setActive(); await new Promise(r => setTimeout(r, 600)); v.update() ; await new Promise(r => setTimeout(r, 400)) }
-    let imgs: {title: string; blob: Blob}[] = []
-    try { imgs = await v.png() } catch { toast(`${w.title}: no image for the report`, "warning") }
+    const imgs = await windowImages(w, false)
     for (const img of imgs) {
       const name = `img${k++}.png`
       fd.append("images", img.blob, name)
@@ -381,6 +379,87 @@ async function exportReport() {
     download(await r.blob(), name)
     toast(`Report ${name} saved in your reports folder and downloaded`)
   } catch (e) { toast(`Report failed: ${(e as Error).message}`, "error") } finally { jobs.running--; jobs.listeners.forEach(f => f()) }
+}
+
+/** The windows that draw plots (graphs, extraction, TDDB, EM, degradation, NVM), in the order
+ * they were opened. */
+function plotWindows(): Win[] {
+  const d = store.doc
+  return d.order.map(id => d.windows[id]).filter(w => w && !!app.views.get(w.id)?.png)
+}
+
+/** The pictures of a window. A window in a hidden tab is brought to the front so its plots have a
+ * size to draw at; `large`: a docked window is maximised for the picture, then put back. */
+async function windowImages(w: Win, large: boolean): Promise<{title: string; blob: Blob}[]> {
+  const v = app.views.get(w.id)
+  if (!v?.png) return []
+  const g0 = app.dv?.getPanel(w.id)?.group
+  const wasMinimised = !!g0 && minimisedGroups.has(g0.id)
+  const again = unminimise(w.id)
+  const panel = app.dv?.getPanel(w.id)
+  const wait = (ms: number) => new Promise(r => setTimeout(r, ms))
+  const front = app.dv?.activePanel
+  const docked = panel && panel.group.api.location.type === "grid"
+  const maximise = large && docked && !panel.group.api.isMaximized()
+  // a hidden window (minimised, in a hidden tab) has no size: it is drawn again once shown
+  if (panel && (wasMinimised || !panel.api.isVisible || maximise)) {
+    panel.api.setActive()
+    if (maximise) panel.group.api.maximize()
+    await wait(600); v.update(); await wait(500)
+  }
+  try { return await v.png() } catch { toast(`${w.title}: no picture`, "warning"); return [] }
+  finally {
+    if (maximise) panel!.group.api.exitMaximized()
+    if (front && front !== panel) front.api.setActive()
+    again()
+  }
+}
+
+/** File › Export graphs to PowerPoint: one slide per graph, the slide's title being the graph's. */
+async function exportGraphs() {
+  const wins = plotWindows()
+  if (!wins.length) return toast("No graph in this workspace: open one first (Graph › New graph)", "warning")
+  const pick = new Map<string, HTMLInputElement>()
+  const list = h("div", {class: "pp-list"})
+  for (const w of wins) {
+    const cb = h("input", {type: "checkbox", checked: true, "data-win": w.id}) as HTMLInputElement
+    pick.set(w.id, cb)
+    list.append(h("label", {class: "row"}, cb, ` ${w.title}`, h("span", {class: "muted"}, ` · ${w.kind === "graph" ? `${(w as GraphWin).type} graph` : w.kind}`)))
+  }
+  const all = (on: boolean) => pick.forEach(cb => { cb.checked = on })
+  const large = h("input", {type: "checkbox", checked: true, "data-field": "pp-large"}) as HTMLInputElement
+  const ok = await dialog<boolean>("Export graphs to PowerPoint", c => ({
+    body: h("div", {style: {minWidth: "460px"}},
+      h("p", {class: "muted"}, "One slide per graph, titled with the graph's title. A window with several panels (wafer maps per wafer, panels by…) has them side by side on its slide."),
+      h("div", {class: "row"}, h("button", {onclick: () => all(true)}, "All"), h("button", {onclick: () => all(false)}, "None")),
+      list, h("label", {class: "check"}, large, " Draw each graph at full size for its slide (the windows are enlarged one by one, then put back)")),
+    foot: [h("button", {onclick: () => c(false)}, "Cancel"), h("button", {class: "primary", "data-action": "export-graphs", onclick: () => c(true)}, "Export")]}), "", "report")
+  if (!ok) return
+  const chosen = wins.filter(w => pick.get(w.id)?.checked)
+  if (!chosen.length) return toast("No graph chosen", "warning")
+  const fd = new FormData()
+  const slides: {title: string; images: string[]; caption: string}[] = []
+  let k = 0
+  jobs.running++; jobs.listeners.forEach(f => f())
+  try {
+    for (const [i, w] of chosen.entries()) {
+      toast(`Drawing ${i + 1} of ${chosen.length}: ${w.title}`, "info", 1500)
+      const names: string[] = []
+      for (const img of await windowImages(w, large.checked)) {
+        const name = `g${k++}.png`
+        fd.append("images", img.blob, name)
+        names.push(name)
+      }
+      const g = w.kind === "graph" ? w as GraphWin : null
+      slides.push({title: w.title, images: names, caption: g ? `${g.y}${g.type === "xy" ? ` vs ${g.x}` : ""}${g.groupBy ? ` · group by ${g.groupBy}` : ""}${g.colourBy ? ` · colour by ${g.colourBy}` : ""}` : ""})
+    }
+    fd.append("spec", JSON.stringify({kind: "graphs", title: app.ws?.name ?? "graphs", slides}))
+    const r = await fetch(`api/ws/${data.session}/report`, {method: "POST", body: fd})
+    if (!r.ok) throw new Error(await r.text())
+    const name = /filename="([^"]+)"/.exec(r.headers.get("content-disposition") ?? "")?.[1] ?? "graphs.pptx"
+    download(await r.blob(), name)
+    toast(`${slides.length} slide(s): ${name} saved in your reports folder and downloaded`)
+  } catch (e) { toast(`Export failed: ${(e as Error).message}`, "error") } finally { jobs.running--; jobs.listeners.forEach(f => f()) }
 }
 
 // ------------------------------------------------------------------ status bar

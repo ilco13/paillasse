@@ -31,10 +31,11 @@ Windows (graphs, extraction tables, analyses, Edit database) open here. Each win
 |---|---|
 | ⧉ | float the window over the desktop |
 | ⊟ | dock a floating window back into the grid |
-| □ | maximise / restore |
+| □ | maximise / restore (a floating window fills the desktop, then goes back to where it was) |
+| ▁ | minimise a floating window: it leaves a button in the bar at the bottom of the desktop; click it to restore the window |
 | × (on the tab) | close the window (one undo step) |
 
-**Window › Floating windows (MDI mode)** makes every new window float, like classic MDI applications; **Cascade** and **Tile** arrange them. The layout is saved with the workspace but is never an undo step.
+**Window › Floating windows (MDI mode)** makes every new window float, like classic MDI applications; **Cascade** and **Tile** arrange them. Minimised windows come back with their button, with **Window › Restore minimised windows**, with Cascade, or when a link brings them forward (a run's review, Edit database); they stay minimised when the workspace is reopened. Reports draw them too. The layout is saved with the workspace but is never an undo step.
 
 ## Inspector (right)
 

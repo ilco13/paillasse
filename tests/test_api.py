@@ -66,3 +66,41 @@ def test_report(client):
     from pptx import Presentation
     prs = Presentation(BytesIO(r.content))
     assert len(prs.slides) >= 6
+
+
+def test_graphs_powerpoint_one_slide_per_graph(client):
+    """File › Export graphs to PowerPoint: one slide per graph, titled with the graph's title;
+    a window of several panels (wafer maps) is tiled on its slide, inside the slide."""
+    import io
+    import json
+
+    import numpy as np
+    from PIL import Image
+    from pptx import Presentation
+
+    def png(w, h):
+        b = io.BytesIO()
+        Image.fromarray(np.full((h, w, 3), 200, np.uint8)).save(b, "PNG")
+        return b.getvalue()
+
+    client.post("/api/workspaces", json={"name": "deck"}, headers=H)
+    s = client.post("/api/workspaces/open", json={"name": "deck"}, headers=H).json()["session"]
+    spec = {"kind": "graphs", "slides": [
+        {"title": "Id–Vg by Vd", "images": ["a.png"], "caption": "abs(Id) vs Vg"},
+        {"title": "Vt wafer maps", "images": [f"m{i}.png" for i in range(9)]},
+        {"title": "Empty graph", "images": []}]}
+    files = [("images", ("a.png", png(1200, 600), "image/png"))] + [("images", (f"m{i}.png", png(400, 400), "image/png")) for i in range(9)]
+    r = client.post(f"/api/ws/{s}/report", data={"spec": json.dumps(spec)}, files=files, headers=H)
+    assert r.status_code == 200 and "deck-graphs-" in r.headers["content-disposition"]
+    prs = Presentation(io.BytesIO(r.content))
+    assert [sl.shapes.title.text for sl in prs.slides] == ["Id–Vg by Vd", "Vt wafer maps", "Empty graph"]
+    # the title spans the 16:9 slide (the default layouts are drawn for 4:3)
+    assert all(sl.shapes.title.left + sl.shapes.title.width > prs.slide_width * 0.9 for sl in prs.slides)
+    pics = [[sh for sh in sl.shapes if sh.shape_type == 13] for sl in prs.slides]
+    assert [len(p) for p in pics] == [1, 9, 0]
+    for sl in pics:
+        for p in sl:
+            assert p.left >= 0 and p.top >= prs.slide_height * 0.15 and p.left + p.width <= prs.slide_width and p.top + p.height <= prs.slide_height
+    a = pics[0][0]
+    assert abs(a.width / a.height - 2.0) < 0.01 and a.width > prs.slide_width * 0.8  # one graph fills the slide, not distorted
+    assert len({(p.left, p.top) for p in pics[1]}) == 9  # a 3 × 3 grid

@@ -47,6 +47,8 @@ input.err, .field.err input { border-color: var(--err); }
 /* desktop (dockview) */
 #desktop { position: relative; min-height: 0; overflow: hidden; }
 #desktop .dv-root { height: 100%; }
+.mdi-bar { position: absolute; left: 8px; bottom: 6px; z-index: 2000; display: flex; flex-wrap: wrap; gap: 4px; max-width: calc(100% - 16px); }
+.mdi-bar button { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; box-shadow: 0 2px 8px rgba(0, 0, 0, .2); }
 .dockview-theme-light, .dockview-theme-dark { --dv-background-color: var(--bg); }
 .pane { height: 100%; overflow: auto; background: var(--panel); }
 .pane.graph { display: flex; flex-direction: column; overflow: hidden; }

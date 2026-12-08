@@ -475,8 +475,9 @@ def create_app(cfg: Config, proxy_secret: str | None, web_dist: Path | None = No
                                                  "commands": h.max_seq(), "user": h.user})
         imgs = {im.filename: await im.read() for im in images}
         template = cfg.config_dir / "template.pptx"
-        data = await run_in_threadpool(pptx_report.build, sp, imgs, template)
-        name = f"{h.name}-{time.strftime('%Y%m%d-%H%M%S')}.pptx"
+        graphs_only = sp.get("kind") == "graphs"  # File › Export graphs to PowerPoint: one slide per graph
+        data = await run_in_threadpool(pptx_report.build_graphs if graphs_only else pptx_report.build, sp, imgs, template)
+        name = f"{h.name}-{'graphs-' if graphs_only else ''}{time.strftime('%Y%m%d-%H%M%S')}.pptx"
         out = infra.files.user_dir(h.user) / "reports" / name
         out.write_bytes(data)
         return Response(data, media_type="application/vnd.openxmlformats-officedocument.presentationml.presentation",

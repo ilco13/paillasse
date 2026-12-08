@@ -6,7 +6,7 @@
 
 import {attr, data, DB_LEVELS, ensureArrays, fmt, itemKey, scalarOf, selection, setSelection, visibleIds} from "../data.ts"
 import {newId, store, type DatabaseWin, type DbColumn, type DbLevel} from "../store.ts"
-import {app, emit, type WinView} from "./app.ts"
+import {app, emit, showWindow, type WinView} from "./app.ts"
 import {contextMenu, dialog, download, h, toast} from "./dom.ts"
 
 export const LEVEL_LABEL: Record<DbLevel, string> = {maskset: "Maskset", lot: "Lot", wafer: "Wafer", die: "Die", device: "Device", testplan: "Test plan"}
@@ -239,7 +239,7 @@ export function openDatabase(level?: DbLevel) {
   if (open) {
     if (level && open.level !== level) store.dispatch("window.set", {id: open.id, patch: {level}})
     app.activeWin = open.id
-    app.dv?.getPanel(open.id)?.api.setActive()
+    showWindow(open.id)
     emit("active")
     return open.id
   }

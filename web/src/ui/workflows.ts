@@ -4,7 +4,7 @@
 
 import {api} from "../api.ts"
 import {registry, store, type WorkflowRun} from "../store.ts"
-import {app} from "./app.ts"
+import {app, showWindow} from "./app.ts"
 import {loadQuery, openDataSelector} from "./dataselector.ts"
 import {confirmDialog, dialog, download, h, toast} from "./dom.ts"
 import {fmt, visibleIds} from "../data.ts"
@@ -200,7 +200,7 @@ function reviewView(r: WorkflowRun, rep?: RunReport) {
     workflow: r.workflow, version: r.version, "workflow hash": x.wf_hash ?? "", by: r.by, at: r.at.slice(0, 19).replace("T", " "),
     "data hash": r.data_hash, app: r.app_version, params: JSON.stringify(r.params), adaptations: r.adaptations.join("; ") || "none"}]))
   const wins = (x.windows ?? []).filter((id: string) => store.doc.windows[id])
-  if (wins.length) box.append(h("div", {class: "row"}, ...wins.map((id: string) => h("button", {onclick: () => { app.dv?.getPanel(id)?.api.setActive(); app.activeWin = id }}, store.doc.windows[id].title))))
+  if (wins.length) box.append(h("div", {class: "row"}, ...wins.map((id: string) => h("button", {onclick: () => { showWindow(id); app.activeWin = id }}, store.doc.windows[id].title))))
   return box
 }
 
@@ -410,7 +410,7 @@ export function openConsole() {
   const dv = app.dv
   if (!dv) return
   const p = dv.getPanel("console")
-  if (p) { p.api.setActive(); return }
+  if (p) { showWindow(p.id); return }
   const w = Math.min(720, innerWidth - 80), hh = Math.min(560, innerHeight - 120)
   dv.addPanel({id: "console", component: "console", title: "Script console", floating: {width: w, height: hh, x: 360, y: 80}} as any)
 }

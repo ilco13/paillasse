@@ -18,6 +18,7 @@ def _prs(template: Path | None) -> Presentation:
         return Presentation(str(template))
     prs = Presentation()
     prs.slide_width, prs.slide_height = Inches(13.333), Inches(7.5)
+    prs.neutral = True  # python-pptx's default layouts are drawn for 4:3: titles are re-placed
     return prs
 
 
@@ -31,8 +32,11 @@ def _layout(prs, *names, fallback=5):
 def _title_only(prs, title: str):
     s = prs.slides.add_slide(_layout(prs, "Title Only", fallback=5))
     if s.shapes.title is not None:
-        s.shapes.title.text = title
-        s.shapes.title.text_frame.paragraphs[0].font.size = Pt(28)
+        t = s.shapes.title
+        t.text = title
+        t.text_frame.paragraphs[0].font.size = Pt(28)
+        if getattr(prs, "neutral", False):
+            t.left, t.top, t.width, t.height = Inches(0.4), Inches(0.25), prs.slide_width - Inches(0.8), Inches(0.9)
     return s
 
 
@@ -76,6 +80,43 @@ def _fmt(v) -> str:
     if isinstance(v, (list, tuple)):
         return " – ".join(_fmt(x) for x in v)
     return str(v)
+
+
+def _place(slide, prs, imgs: list[bytes], top=Inches(1.3), bottom=Inches(0.5)):
+    """Pictures tiled on a slide (one fills it; several in a grid of equal cells), each scaled
+    to its cell without distortion and centred."""
+    n = len(imgs)
+    cols = 1 if n == 1 else 2 if n <= 4 else 3 if n <= 9 else 4
+    rows = -(-n // cols)
+    left, gap = Inches(0.4), Inches(0.1)
+    area_w, area_h = prs.slide_width - 2 * left, prs.slide_height - top - bottom
+    cw, ch = (area_w - gap * (cols - 1)) / cols, (area_h - gap * (rows - 1)) / rows
+    for i, img in enumerate(imgs):
+        r, c = divmod(i, cols)
+        pic = slide.shapes.add_picture(io.BytesIO(img), 0, 0)
+        ratio = min(cw / pic.width, ch / pic.height)
+        pic.width, pic.height = Emu(int(pic.width * ratio)), Emu(int(pic.height * ratio))
+        pic.left = int(left + c * (cw + gap) + (cw - pic.width) / 2)
+        pic.top = int(top + r * (ch + gap) + (ch - pic.height) / 2)
+
+
+def build_graphs(spec: dict, images: dict[str, bytes], template: Path | None) -> bytes:
+    """One slide per graph: the slide's title is the graph's title, its picture(s) fill the
+    slide (a window with several panels, such as wafer maps per wafer, is tiled on its slide).
+    spec = {"slides": [{"title", "images": [file names], "caption"?}]}"""
+    prs = _prs(template)
+    for g in spec.get("slides", []):
+        s = _title_only(prs, g.get("title") or "Graph")
+        imgs = [images[n] for n in g.get("images", []) if n in images]
+        if imgs:
+            _place(s, prs, imgs, bottom=Inches(0.6) if g.get("caption") else Inches(0.3))
+        else:
+            _bullets(s, [("(no picture: the window had nothing to draw)", None)], top=3.2)
+        if g.get("caption"):
+            _bullets(s, [(g["caption"], None)], top=7.0, size=10)
+    out = io.BytesIO()
+    prs.save(out)
+    return out.getvalue()
 
 
 def build(spec: dict, images: dict[str, bytes], template: Path | None) -> bytes:

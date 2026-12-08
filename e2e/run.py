@@ -56,7 +56,9 @@ def main() -> int:
                     raise SystemExit("server exited")
                 time.sleep(1)
         node = shutil.which("node") or "node"
-        return subprocess.call([node, str(ROOT / "e2e" / "scenario.js"), url, a.out], cwd=ROOT)
+        # the scenario reads the exported PowerPoint files with this Python (python-pptx)
+        env = {**os.environ, "PAILLASSE_PYTHON": sys.executable}
+        return subprocess.call([node, str(ROOT / "e2e" / "scenario.js"), url, a.out], cwd=ROOT, env=env)
     finally:
         srv.terminate()
         try:
