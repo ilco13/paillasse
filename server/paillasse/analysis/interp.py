@@ -172,3 +172,25 @@ def derivative(x, y) -> np.ndarray:
     if x.size < 2:
         return np.full_like(y, np.nan)
     return np.gradient(y, x)
+
+
+def local_poly(x, y, n: int = 5, order: int = 2) -> tuple[np.ndarray, np.ndarray]:
+    """Savitzky-Golay on any spacing: a least-squares polynomial of `order` fitted to the n points
+    around each point (n odd; the windows at the ends are shifted inside the curve). Returns the
+    smoothed values and the first derivative at each point."""
+    x = np.asarray(x, float)
+    y = np.asarray(y, float)
+    m = x.size
+    n = int(n) | 1
+    if m < n or n <= order:
+        return y.copy(), derivative(x, y)
+    h = n // 2
+    start = np.clip(np.arange(m) - h, 0, m - n)
+    idx = start[:, None] + np.arange(n)
+    dx = x[idx] - x[:, None]  # centred on the point itself
+    V = dx[:, :, None] ** np.arange(order + 1)  # Vandermonde per window: (m, n, order+1)
+    A = np.einsum("mni,mnj->mij", V, V)
+    b = np.einsum("mni,mn->mi", V, y[idx])
+    with np.errstate(all="ignore"):
+        coef = np.linalg.solve(A + 1e-300 * np.eye(order + 1), b[..., None])[..., 0]
+    return coef[:, 0], coef[:, 1]

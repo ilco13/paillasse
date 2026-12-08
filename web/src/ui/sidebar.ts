@@ -216,6 +216,22 @@ function settingsTab() {
     box.append(field({label: "Selection", kind: "filter", value: e.selection, ids, apply: v => set({selection: v})}))
     box.append(field({label: "Group by", kind: "groupby", value: e.groupBy, ids, apply: v => set({groupBy: v})}))
     box.append(h("p", {class: "muted"}, RECIPES[e.recipe]?.label ?? ""))
+    // the recipe's numeric parameters (defaults from the recipe; a changed one is kept in the window)
+    const defaults = Object.entries(RECIPES[e.recipe]?.params ?? {}).filter(([, v]) => typeof v === "number") as [string, number][]
+    if (defaults.length) {
+      box.append(h("div", {class: "section"}, "Parameters"))
+      for (const [k, d] of defaults) {
+        const cur = e.params?.[k] ?? d
+        const inp = h("input", {type: "number", step: "any", value: String(cur), "data-param": k, style: {width: "8em"},
+          onchange: () => {
+            const v = Number(inp.value)
+            const params = {...(e.params ?? {})}
+            if (!Number.isFinite(v) || v === d) delete params[k]; else params[k] = v
+            set({params})
+          }}) as HTMLInputElement
+        box.append(h("label", {class: "row"}, h("code", {}, k), inp, cur !== d ? h("span", {class: "muted"}, `default ${d}`) : ""))
+      }
+    }
   } else if (w.kind === "tddb") {
     const t = w as TddbWin
     box.append(h("b", {}, t.title))

@@ -12,7 +12,7 @@ A selection that mixes modes is refused: analyse each mode in its own window.
 
 ## Detection
 
-Each curve is scanned with the JESD263 criteria: a current jump (×5), noise (a window of 5 points with a ratio of 4), the hard-breakdown level (1 µA), and the compliance. Under constant current the voltage falls instead. Detection is the same code on any signal, in either direction.
+Each curve is scanned with the JESD263 criteria: a current jump (×5), noise (the spread of log I over the last 5 steps above 4 times the robust spread, 1.4826 × MAD, of the 10 steps before them: the reference follows the record, so a noisy start does not hide later noise), the hard-breakdown level (1 µA), and the compliance. Under constant current the voltage falls instead. Detection is the same code on any signal, in either direction.
 
 The lower plot is the **detector trace** of the selected device: its signal, the detected time and which criteria fired. Click a point in the Weibull plot to see it. Every detection can be overridden by hand: **mark censored**, **set time…**, or back to **automatic** (each one undo step).
 

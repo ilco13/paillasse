@@ -40,6 +40,7 @@ export const FUNCTIONS: Record<string, {n: [number, number]; doc: string}> = {
   max: {n: [1, 2], doc: "maximum of a curve, or of two values"},
   mean: {n: [1, 1], doc: "mean of a curve"},
   smooth: {n: [1, 2], doc: "moving average, smooth(y, n)"},
+  sg: {n: [1, 2], doc: "Savitzky–Golay smoothing, sg(y, n): a quadratic fitted to the n points around each point (any x spacing)"},
 }
 
 type Tok = {t: "num" | "name" | "op" | "str" | "end"; v: string; at: number}
@@ -279,6 +280,31 @@ function smooth(y: Float64Array, n: number): Float64Array {
   return o
 }
 
+/** Savitzky–Golay on any spacing: the value at each point of the quadratic fitted (least
+ * squares) to the n points around it, the window shifted inside the curve at the ends; points
+ * with a missing value are left out of the fits (same as the server's local_poly). */
+export function savgol(x: Float64Array, y: Float64Array, n: number): Float64Array {
+  const N = y.length, o = new Float64Array(N)
+  n = Math.max(3, Math.floor(n) | 1)
+  if (N < n) return Float64Array.from(y)
+  const h = n >> 1
+  for (let i = 0; i < N; i++) {
+    const a = Math.min(Math.max(0, i - h), N - n)
+    // normal equations of y = c0 + c1 dx + c2 dx², dx = x - x[i]
+    let s0 = 0, s1 = 0, s2 = 0, s3 = 0, s4 = 0, t0 = 0, t1 = 0, t2 = 0
+    for (let j = a; j < a + n; j++) {
+      if (!Number.isFinite(y[j]) || !Number.isFinite(x[j])) continue
+      const d = x[j] - x[i], d2 = d * d
+      s0 += 1; s1 += d; s2 += d2; s3 += d2 * d; s4 += d2 * d2
+      t0 += y[j]; t1 += y[j] * d; t2 += y[j] * d2
+    }
+    // c0 by Cramer's rule on the 3 x 3 system
+    const det = s0 * (s2 * s4 - s3 * s3) - s1 * (s1 * s4 - s3 * s2) + s2 * (s1 * s3 - s2 * s2)
+    o[i] = s0 < 3 || !det ? y[i] : (t0 * (s2 * s4 - s3 * s3) - s1 * (t1 * s4 - s3 * t2) + s2 * (t1 * s3 - s2 * t2)) / det
+  }
+  return o
+}
+
 /** Interpolation rule shared with the server (REQ-EXT-010), see interp.ts. */
 export function valueAt(x: Float64Array, y: Float64Array, x0: number): number {
   const p = prepareCurve(x, y)
@@ -340,6 +366,11 @@ export function evaluate(n: Node, ctx: EvalCtx): Val {
         case "smooth": {
           if (!isArr(a[0])) throw new Missing("smooth needs a curve")
           return smooth(a[0], typeof a[1] === "number" ? a[1] : 5)
+        }
+        case "sg": {
+          const x = ctx.array(ctx.xname)
+          if (!isArr(a[0]) || !x || x.length !== a[0].length) throw new Missing("sg needs a curve")
+          return savgol(x, a[0], typeof a[1] === "number" ? a[1] : 7)
         }
       }
       throw new Missing(`unknown function ${n.f}`)

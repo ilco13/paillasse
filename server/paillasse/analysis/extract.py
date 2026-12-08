@@ -7,14 +7,17 @@ Recipes are data (see RECIPES): a recipe names a generic operation, the sub-curv
 from __future__ import annotations
 
 import math
+import warnings
 
 import numpy as np
 
-from .interp import Value, clean, crossing, derivative, missing, pair_mode, scale_modes, value_at, x_at
+from .interp import Value, clean, crossing, derivative, local_poly, missing, pair_mode, scale_modes, value_at, x_at
 
 
-def vt_max_gm(vg, i, vd: float, refine: bool = True) -> Value:
-    """Vt by linear extrapolation at max gm: Vt = Vg* - Id*/gm* - Vd/2."""
+def vt_max_gm(vg, i, vd: float, refine: bool = True, smooth: int = 0) -> Value:
+    """Vt by linear extrapolation at max gm: Vt = Vg* - Id*/gm* - Vd/2. With smooth = n (odd,
+    >= 5), gm and Id come from a local quadratic fit over n points (Savitzky-Golay), so noise on
+    Id does not move the maximum."""
     vg, i = clean(vg, i)
     if vg.size < 5:
         return missing("too few points", op="vt_max_gm")
@@ -22,7 +25,11 @@ def vt_max_gm(vg, i, vd: float, refine: bool = True) -> Value:
         o = np.argsort(vg)
         vg, i = vg[o], i[o]
     i = np.abs(i)
-    gm = derivative(vg, i)
+    smooth = int(smooth or 0)
+    if smooth >= 5:
+        i, gm = local_poly(vg, i, smooth, 2)
+    else:
+        gm = derivative(vg, i)
     k = int(np.nanargmax(gm))
     if gm[k] <= 0:
         return missing("no positive gm", op="vt_max_gm")
@@ -39,7 +46,8 @@ def vt_max_gm(vg, i, vd: float, refine: bool = True) -> Value:
     idv = float(np.interp(xg, vg, i))
     vt = xg - idv / gmax - vd / 2
     return Value(float(vt), kind="extrapolated" if vt < vg[0] else "interpolated",
-                 method={"op": "vt_max_gm", "Vd": vd, "Vg_gm_max": float(xg), "gm_max": float(gmax)},
+                 method={"op": "vt_max_gm", "Vd": vd, "Vg_gm_max": float(xg), "gm_max": float(gmax),
+                         "smooth": f"local quadratic over {smooth} points" if smooth >= 5 else "none"},
                  construction=[{"type": "tangent", "x": [float(vt + vd / 2), float(xg)], "y": [0.0, idv]},
                                {"type": "point", "x": float(xg), "y": idv, "label": "max gm"}])
 
@@ -54,33 +62,79 @@ def vt_constant_current(vg, i, w_um: float, l_um: float, i_ref: float = 1e-7, wh
     return v
 
 
-def subthreshold_slope(vg, i, window: int = 4, i_max: float | None = None) -> Value:
-    """SS in mV/dec: the steepest fit of log10|Id| vs Vg over a sliding window, below Vt."""
+def first_reach(a: np.ndarray, t: np.ndarray) -> np.ndarray:
+    """For every k, the first j >= k with a[j] >= t[k] (a.size when there is none): a binary
+    search over a sparse table of range maxima, for all k at once (O(n log n))."""
+    n = a.size
+    table = [a]
+    while (1 << len(table)) <= n:
+        prev, h = table[-1], 1 << (len(table) - 1)
+        table.append(np.maximum(prev[:-h], prev[h:]))
+    def range_max(lo, hi):  # max of a[lo..hi], hi >= lo
+        p = np.floor(np.log2(hi - lo + 1)).astype(int)
+        out = np.empty(lo.size)
+        for q in np.unique(p):
+            m = p == q
+            out[m] = np.maximum(table[q][lo[m]], table[q][hi[m] - (1 << q) + 1])
+        return out
+    k = np.arange(n)
+    lo, hi = k.copy(), np.full(n, n)
+    while True:
+        act = lo < hi
+        if not act.any():
+            return lo
+        kk, l, h = k[act], lo[act], hi[act]
+        mid = (l + h) // 2
+        hit = range_max(kk, np.minimum(mid, n - 1)) >= t[act]
+        hi[act] = np.where(hit, mid, h)
+        lo[act] = np.where(hit, l, mid + 1)
+
+
+def subthreshold_slope(vg, i, decades: float = 1.0, min_points: int = 4, i_max: float | None = None) -> Value:
+    """SS in mV/dec: the steepest straight-line fit of log10|Id| against Vg over a window that
+    spans at least `decades` of current and at least `min_points` points, between the noise floor
+    and i_max (below Vt). The window follows the current, not the sweep step: with fine steps it
+    holds more points (less noise), with coarse steps it still covers a decade (no flattening)."""
     vg, i = clean(vg, i)
     i = np.abs(i)
-    if vg.size < window + 2:
+    min_points = max(int(min_points), 3)
+    if vg.size < min_points + 2:
         return missing("too few points", op="ss")
+    if np.any(np.diff(vg) <= 0):
+        o = np.argsort(vg, kind="stable")
+        vg, i = vg[o], i[o]
     floor = float(np.median(np.sort(i)[:3]))
     lo = max(floor * 30, 1e-13)
     hi = i_max if i_max is not None else float(i.max()) / 30
     li = np.log10(np.maximum(i, 1e-30))
-    # least-squares slope of log10|Id| against Vg in every window at once
-    X = np.lib.stride_tricks.sliding_window_view(vg, window)
-    Y = np.lib.stride_tricks.sliding_window_view(li, window)
-    I = np.lib.stride_tricks.sliding_window_view(i, window)
-    xc = X - X.mean(axis=1, keepdims=True)
+    n = vg.size
+    # each window [k, j]: j is the first point at or after k where the current has risen
+    # `decades` above i[k], and the window is at least min_points long
+    k = np.arange(n)
+    j = np.maximum(first_reach(li, li + decades - 1e-12), k + min_points - 1)
+    keep = j < n
+    k, j = k[keep], j[keep]
+    if not k.size:
+        return missing(f"the current never rises {decades:g} decade(s) within the sweep", op="ss")
+    # least-squares slope over [k, j] for every window at once, from prefix sums
+    c = lambda a: np.concatenate([[0.0], np.cumsum(a)])
+    S1, Sx, Sy, Sxx, Sxy = c(np.ones(n)), c(vg), c(li), c(vg * vg), c(vg * li)
+    m = S1[j + 1] - S1[k]
+    sx, sy = Sx[j + 1] - Sx[k], Sy[j + 1] - Sy[k]
+    sxx, sxy = Sxx[j + 1] - Sxx[k], Sxy[j + 1] - Sxy[k]
     with np.errstate(divide="ignore", invalid="ignore"):
-        slope = (xc * (Y - Y.mean(axis=1, keepdims=True))).sum(axis=1) / (xc * xc).sum(axis=1)
-    ok = (I > lo).all(axis=1) & (I < hi).all(axis=1) & np.isfinite(slope) & (slope > 0)
+        slope = (m * sxy - sx * sy) / (m * sxx - sx * sx)
+    # every point of the window between the noise floor and i_max
+    below, above = c(i <= lo), c(i >= hi)
+    ok = (below[j + 1] - below[k] == 0) & (above[j + 1] - above[k] == 0) & np.isfinite(slope) & (slope > 0)
     if not ok.any():
         return missing("no subthreshold region above the noise floor", op="ss")
-    best_k = int(np.argmax(np.where(ok, slope, -np.inf)))
-    best = float(slope[best_k])
-    seg = slice(best_k, best_k + window)
-    return Value(1000.0 / best, method={"op": "ss", "window": window, "Vg_from": float(vg[seg][0]),
-                                         "Vg_to": float(vg[seg][-1]), "floor": floor},
-                 construction=[{"type": "segment", "x": [float(vg[seg][0]), float(vg[seg][-1])],
-                                "y": [float(i[seg][0]), float(i[seg][-1])], "label": "SS window"}])
+    b = int(np.argmax(np.where(ok, slope, -np.inf)))
+    best, k0, j0 = float(slope[b]), int(k[b]), int(j[b])
+    return Value(1000.0 / best, method={"op": "ss", "decades": decades, "points": j0 - k0 + 1,
+                                         "Vg_from": float(vg[k0]), "Vg_to": float(vg[j0]), "floor": floor},
+                 construction=[{"type": "segment", "x": [float(vg[k0]), float(vg[j0])],
+                                "y": [float(i[k0]), float(i[j0])], "label": "SS window"}])
 
 
 def ion(vg, i, vdd: float) -> Value:
@@ -168,17 +222,29 @@ def detect_event(x, y, criteria: list[dict], which: str = "first", direction: st
             for k in (cand if which == "last" else cand[:1]):
                 hits.append((int(k), kind, float(ratio[k - 1])))
         elif kind == "noise":
+            # JESD263-style sliding variance: the spread of the last w steps of log|I| ending at
+            # point k, against a robust spread (1.4826 x MAD) of the up to 2w steps just before
+            # them. A trailing baseline follows the record: a noisy start does not hide later
+            # noise, and one spike in the baseline does not inflate it.
             w = int(c.get("window", 5))
             q = float(c.get("ratio", 4.0))
             la = np.log10(np.maximum(a, 1e-300))
-            base = np.std(np.diff(la[: 2 * w])) + 1e-6
             dl = np.diff(la)
-            if n > 2 * w and dl.size >= w:
-                # spread of the last w steps of log|I| ending at each point k (k >= 2w), all at once
-                sd = np.lib.stride_tricks.sliding_window_view(dl, w).std(axis=1)[w:]
-                ks = np.nonzero((sd > q * base) & (sd > 0.05))[0]
+            if dl.size >= 2 * w:
+                # sd[j]: the w steps j .. j+w-1, which end at point k = j + w
+                sd = np.lib.stride_tricks.sliding_window_view(dl, w).std(axis=1)
+                # base_win[j]: the 2w steps j-2w .. j-1 before them (NaN before the record starts)
+                pad = np.concatenate([np.full(2 * w, np.nan), dl])
+                base_win = np.lib.stride_tricks.sliding_window_view(pad, 2 * w)[: sd.size]
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", RuntimeWarning)
+                    med = np.nanmedian(base_win, axis=1)
+                    mad = 1.4826 * np.nanmedian(np.abs(base_win - med[:, None]), axis=1)
+                enough = np.isfinite(base_win).sum(axis=1) >= w
+                base = mad + 1e-6
+                ks = np.nonzero(enough & (sd > q * base) & (sd > 0.05))[0]
                 for j in (ks if which == "last" else ks[:1]):
-                    hits.append((int(j + 2 * w), kind, float(sd[j] / base)))
+                    hits.append((int(j + w), kind, float(sd[j] / base[j])))
         elif kind == "slope":
             d = np.diff(np.log10(np.maximum(a, 1e-300))) / np.maximum(np.diff(np.log10(np.maximum(np.abs(x), 1e-300))), 1e-12)
             idx = np.nonzero(np.abs(d) > c.get("min_slope", 10.0))[0]
@@ -219,10 +285,11 @@ def detect_event(x, y, criteria: list[dict], which: str = "first", direction: st
 
 RECIPES = {
     "Vt_maxgm": {"label": "Vt at max gm (linear extrapolation)", "unit": "V", "op": "vt_max_gm",
-                 "needs": {"meas": "Id(Vg)", "secondary": "lin"}},
+                 "needs": {"meas": "Id(Vg)", "secondary": "lin"}, "params": {"smooth": 0}},
     "Vt_cc": {"label": "Vt at constant current (100 nA·W/L)", "unit": "V", "op": "vt_cc",
               "needs": {"meas": "Id(Vg)", "secondary": "lin"}, "params": {"i_ref": 1e-7}},
-    "SS": {"label": "Subthreshold slope", "unit": "mV/dec", "op": "ss", "needs": {"meas": "Id(Vg)", "secondary": "lin"}},
+    "SS": {"label": "Subthreshold slope (steepest fit over one decade of current)", "unit": "mV/dec", "op": "ss",
+           "needs": {"meas": "Id(Vg)", "secondary": "lin"}, "params": {"decades": 1.0, "min_points": 4}},
     "Ion": {"label": "Ion at Vg = Vdd", "unit": "A", "op": "ion", "needs": {"meas": "Id(Vg)", "secondary": "sat"}},
     "Ioff": {"label": "Ioff at Vg = 0, Vd = Vdd", "unit": "A", "op": "ioff", "needs": {"meas": "Id(Vg)", "secondary": "sat"},
              "params": {"vg_off": 0.0}},
@@ -246,12 +313,12 @@ def run_recipe(name: str, curve: dict, params: dict | None = None) -> Value:
     op = r["op"]
     try:
         if op == "vt_max_gm":
-            return vt_max_gm(x, y, float(attrs.get("Vd", 0.0)))
+            return vt_max_gm(x, y, float(attrs.get("Vd", 0.0)), smooth=int(p.get("smooth", 0)))
         if op == "vt_cc":
             return vt_constant_current(x, y, float(attrs.get("W", 1)), float(attrs.get("L", 1)), p["i_ref"])
         if op == "ss":
             icc = p.get("i_ref", 1e-7) * float(attrs.get("W", 1)) / float(attrs.get("L", 1))
-            return subthreshold_slope(x, y, i_max=icc)
+            return subthreshold_slope(x, y, float(p.get("decades", 1.0)), int(p.get("min_points", 4)), i_max=icc)
         if op == "ion":
             return ion(x, y, float(p.get("vdd", attrs.get("Vd", 1.1))))
         if op == "ioff":

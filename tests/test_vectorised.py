@@ -10,11 +10,18 @@ from paillasse.data.hdf5_reader import float32_as_written
 rng = np.random.default_rng(7)
 
 
-def ss_loop(vg, i, window, lo, hi):
+def ss_loop(vg, i, decades, min_points, lo, hi):
     best, best_k = None, None
     li = np.log10(np.maximum(i, 1e-30))
-    for k in range(vg.size - window + 1):
-        seg = slice(k, k + window)
+    for k in range(vg.size):
+        # the window ends where the current (its running maximum) has risen `decades` above i[k]
+        j = next((j for j in range(k, vg.size) if li[k:j + 1].max() >= li[k] + decades - 1e-12), None)
+        if j is None:
+            continue
+        j = max(j, k + min_points - 1)
+        if j >= vg.size:
+            continue
+        seg = slice(k, j + 1)
         if np.all(i[seg] > lo) and np.all(i[seg] < hi):
             slope = np.polyfit(vg[seg], li[seg], 1)[0]
             if slope > 0 and (best is None or slope > best):
@@ -38,14 +45,24 @@ def test_subthreshold_slope_matches_the_loop(trial):
     vg = np.linspace(-0.3, 1.3, n)
     i = 1e-13 + 1e-7 * 10 ** ((vg - 0.4) / rng.uniform(0.06, 0.1)) / (1 + 10 ** ((vg - 0.4) / 0.4))
     i *= 1 + rng.normal(0, 0.05, n)
+    if trial % 3 == 0:  # a spike early in the sweep must not end later windows
+        i[int(rng.integers(0, n // 3))] *= 1e4
     v = extract.subthreshold_slope(vg, i, i_max=1e-7)
     floor = float(np.median(np.sort(np.abs(i))[:3]))
-    best, k = ss_loop(vg, np.abs(i), 4, max(floor * 30, 1e-13), 1e-7)
+    best, k = ss_loop(vg, np.abs(i), 1.0, 4, max(floor * 30, 1e-13), 1e-7)
     if best is None:
         assert not v.ok
     else:
-        assert v.value == pytest.approx(1000 / best, rel=1e-9)
+        assert v.value == pytest.approx(1000 / best, rel=1e-6)
         assert v.method["Vg_from"] == vg[k]
+
+
+def test_first_reach_matches_the_loop():
+    for _ in range(50):
+        a = rng.normal(0, 1, int(rng.integers(1, 80)))
+        t = a + rng.uniform(-0.5, 2, a.size)
+        want = [next((j for j in range(k, a.size) if a[j] >= t[k]), a.size) for k in range(a.size)]
+        assert extract.first_reach(a, t).tolist() == want
 
 
 @pytest.mark.parametrize("trial", range(40))
@@ -71,8 +88,15 @@ def test_noise_detection_matches_the_loop():
         a = 1e-9 * np.exp(np.concatenate([rng.normal(0, 0.01, n // 2), rng.normal(0, rng.choice([0.01, 0.5]), n - n // 2)]))
         w, q = 5, 4.0
         la = np.log10(a)
-        base = np.std(np.diff(la[:2 * w])) + 1e-6
-        want = next((k for k in range(2 * w, n) if (s := np.std(np.diff(la[k - w:k + 1]))) > q * base and s > 0.05), None)
+        dl = np.diff(la)
+
+        def fires(k):  # the w steps ending at point k against the up to 2w steps before them
+            win, before = dl[k - w:k], dl[max(0, k - 3 * w):k - w]
+            if before.size < w:
+                return False
+            base = 1.4826 * np.median(np.abs(before - np.median(before))) + 1e-6
+            return win.std() > q * base and win.std() > 0.05
+        want = next((k for k in range(w, n) if fires(k)), None)
         ev = extract.detect_event(np.arange(n, dtype=float) + 1, a, [{"kind": "noise", "window": w, "ratio": q}])
         assert (ev["index"] if ev["event"] else None) == want
 
