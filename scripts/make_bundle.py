@@ -23,7 +23,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 PY_VERSION = "3.13.11"
 EMBED_URL = "https://www.python.org/ftp/python/{v}/python-{v}-embed-amd64.zip"
-FILES = ["start-paillasse.py", "start-paillasse.cmd", "README.md", "pyproject.toml", "requirements.lock"]
+FILES = ["start-paillasse.py", "start-paillasse.cmd", "README.md", "LICENSE", "NOTICE", "pyproject.toml", "requirements.lock"]
 
 
 def main() -> None:
