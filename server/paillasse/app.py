@@ -21,6 +21,7 @@ from starlette.concurrency import run_in_threadpool
 
 from . import __version__
 from .analysis import cleaning, degradation, em, extract, nvm, stats, tddb
+from .analysis import recipes as recipes_mod
 from .config import Config
 from .infra.factory import Infra, build
 from .report import pptx_report
@@ -57,6 +58,8 @@ def create_app(cfg: Config, proxy_secret: str | None, web_dist: Path | None = No
                 return JSONResponse({"error": "no identity: the app is reachable only through the portal (local proxy)"}, 403)
             request.state.user = user
             cl = request.headers.get("content-length")
+            if cl and not cl.isdigit():
+                return JSONResponse({"error": "invalid Content-Length"}, 400)
             if cl and int(cl) > limit:
                 return JSONResponse({"error": f"upload larger than the {limit // 2**20} MB limit"}, 413)
         try:
@@ -95,6 +98,41 @@ def create_app(cfg: Config, proxy_secret: str | None, web_dist: Path | None = No
             asyncio.get_running_loop().call_later(0.3, cb)
         return {"ok": True}
 
+    # ------------------------------------------------------------ user preferences (View › Preferences)
+    PREFS_MAX = 64_000
+
+    def prefs_path(user: str) -> Path:
+        return infra.files.user_dir(user) / "preferences.json"
+
+    @app.get("/api/preferences")
+    def get_prefs(request: Request):
+        """The user's preferences.json, or {} (the browser fills in the defaults)."""
+        p = prefs_path(user_of(request))
+        try:
+            v = json.loads(p.read_text("utf-8")) if p.exists() else {}
+        except (OSError, ValueError) as e:  # a damaged file: defaults, and say so in the log
+            log.warning("preferences of %s unreadable (%s): defaults used", user_of(request), e)
+            return {}
+        return v if isinstance(v, dict) else {}
+
+    @app.post("/api/preferences")
+    async def set_prefs(request: Request):
+        raw = await request.body()
+        if len(raw) > PREFS_MAX:
+            raise HTTPException(413, "preferences larger than 64 kB")
+        try:
+            v = json.loads(raw)
+        except ValueError:
+            raise HTTPException(400, "preferences must be JSON")
+        if not isinstance(v, dict):
+            raise HTTPException(400, "preferences must be a JSON object")
+        dst = prefs_path(user_of(request))
+        tmp = dst.with_name(dst.name + ".new")
+        tmp.write_text(json.dumps(v, indent=2, ensure_ascii=False), "utf-8")
+        infra.files.atomic_write(tmp, dst)  # never half-written
+        tmp.unlink(missing_ok=True)
+        return {"ok": True}
+
     @app.post("/api/client-error")
     async def client_error(request: Request):
         body = await request.json()
@@ -120,6 +158,32 @@ def create_app(cfg: Config, proxy_secret: str | None, web_dist: Path | None = No
         plans = infra.data.test_plans(b["technology"], b["maskset"], b["wafers"])
         lots = sorted({w["lot"] for w in b["wafers"]})
         return {"test_plans": plans, "existing": infra.results.counts_for(b["maskset"], lots)}
+
+    # ------------------------------------------------------------ HDF5 files
+    @app.get("/api/data/files")
+    def data_files():
+        """Every HDF5 file (examples and data folder) with what it holds."""
+        return {"files": infra.data.files(), "upload_limit_mb": int(cfg.server.get("upload_limit_mb", 200))}
+
+    @app.post("/api/data/upload")
+    async def data_upload(request: Request, files: list[UploadFile] = File(...)):
+        """Add HDF5 files to the data folder (uploads/<user>/). Each file is checked first."""
+        u = user_of(request)
+        limit = int(cfg.server.get("upload_limit_mb", 200)) * 1024 * 1024
+        added, errors = [], []
+        for f in files:
+            if f.size is not None and f.size > limit:
+                errors.append({"file": f.filename, "error": f"larger than the {limit >> 20} MB limit"})
+                continue
+            content = await f.read(limit + 1)
+            if len(content) > limit:
+                errors.append({"file": f.filename, "error": f"larger than the {limit >> 20} MB limit"})
+                continue
+            try:
+                added.append(await run_in_threadpool(infra.data.upload, u, f.filename or "file.h5", content))
+            except ValueError as e:
+                errors.append({"file": f.filename, "error": str(e)})
+        return {"added": added, "errors": errors}
 
     @app.post("/api/catalog/rescan")
     def rescan():
@@ -156,9 +220,11 @@ def create_app(cfg: Config, proxy_secret: str | None, web_dist: Path | None = No
             raise HTTPException(423, str(e))
         except FileNotFoundError as e:
             raise HTTPException(404, str(e))
+        except ValueError as e:
+            raise HTTPException(400, str(e))
         return {"session": h.session, "owner": h.owner, "name": h.name, "readonly": h.readonly, "meta": h.meta(),
                 "state": h.state(), "last_seq": h.last_seq, "curves": h.curve_metas(),
-                "changed_sources": h.changed_sources(cfg.hdf5_dir)}
+                "changed_sources": h.changed_sources(infra.data.resolve)}
 
     @app.post("/api/ws/{session}/close")
     async def close_ws(request: Request, session: str):
@@ -179,7 +245,11 @@ def create_app(cfg: Config, proxy_secret: str | None, web_dist: Path | None = No
     @app.get("/api/workspaces/download")
     def download(request: Request, owner: str, name: str):
         u = user_of(request)
-        p = wm.ref_path(owner, name)
+        try:
+            wm._known_owner(owner, u)
+            p = wm.ref_path(owner, name)
+        except (ValueError, FileNotFoundError):
+            raise HTTPException(404, "not found")
         if not p.exists():
             raise HTTPException(404, "not found")
         lst = {(w["owner"], w["name"]) for w in wm.list(u)}
@@ -192,7 +262,10 @@ def create_app(cfg: Config, proxy_secret: str | None, web_dist: Path | None = No
         from .workspace.store import is_valid
 
         u = user_of(request)
-        dst = wm.ref_path(u, name)
+        try:
+            dst = wm.ref_path(u, name)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
         if dst.exists():
             raise HTTPException(400, f"workspace '{name}' exists")
         tmp = dst.with_name(dst.name + ".upload")
@@ -210,7 +283,13 @@ def create_app(cfg: Config, proxy_secret: str | None, web_dist: Path | None = No
         b = await request.json()
 
         def work():
-            curves = infra.data.load(b["technology"], b["maskset"], b["wafers"], b["test_plans"])
+            try:
+                if b.get("files"):  # chosen files (optionally some of their wafers)
+                    curves = infra.data.load_files(b["files"], b.get("wafers") or None)
+                else:  # technology, maskset, wafers, test plans
+                    curves = infra.data.load(b["technology"], b["maskset"], b["wafers"], b["test_plans"])
+            except KeyError as e:
+                raise HTTPException(404, str(e).strip("'"))
             load_id = b.get("load_id") or uuid.uuid4().hex[:12]
             h.add_curves(load_id, curves)
             flags = cleaning.clean([{"id": c.id, "attrs": c.attrs, "arrays": c.arrays, "x": c.x, "y": c.y} for c in curves])
@@ -225,10 +304,10 @@ def create_app(cfg: Config, proxy_secret: str | None, web_dist: Path | None = No
         h = handle(request, session)
         ids = (await request.json())["ids"]
         index, chunks, off = [], [], 0
+        many = await run_in_threadpool(h.arrays_many, ids)
         for cid in ids:
-            try:
-                arrs = h.arrays(cid)
-            except KeyError:
+            arrs = many.get(cid)
+            if arrs is None:
                 continue
             for name, a in arrs.items():
                 a = np.ascontiguousarray(a, dtype="<f8")
@@ -243,13 +322,14 @@ def create_app(cfg: Config, proxy_secret: str | None, web_dist: Path | None = No
     def get_curves(h, ids: list[str], excluded_points: dict, xname=None, yname=None, filt=None, attrs: dict | None = None):
         """Curves of the workspace with their excluded points removed; `attrs` are the Edit database
         values (manual attributes and overrides) sent by the client, which take precedence."""
-        metas = {m["id"]: m for m in h.curve_metas()} if not hasattr(h, "_metas") else h._metas
+        metas = h.metas_by_id()
+        many = h.arrays_many([cid for cid in ids if cid in metas])
         out = []
         for cid in ids:
             m = metas.get(cid)
-            if not m:
+            if not m or cid not in many:
                 continue
-            arrs = h.arrays(cid)
+            arrs = many[cid]
             x = xname or m["x"]
             y = yname or m["y"]
             if x not in arrs or y not in arrs:
@@ -260,7 +340,7 @@ def create_app(cfg: Config, proxy_secret: str | None, web_dist: Path | None = No
                     keep[i] = False
             a = {**m["attrs"], **((attrs or {}).get(cid) or {})}
             out.append({"id": cid, "attrs": a, "arrays": {k: v[keep] for k, v in arrs.items()},
-                        "x": x, "y": y, "xname": x, "yname": y})
+                        "x": x, "y": y, "xname": x, "yname": y, "units": m.get("units") or {}})
         return out
 
     @app.post("/api/ws/{session}/clean")
@@ -270,24 +350,90 @@ def create_app(cfg: Config, proxy_secret: str | None, web_dist: Path | None = No
         curves = get_curves(h, b["ids"], b.get("excluded_points", {}))
         return {"flags": await run_in_threadpool(cleaning.clean, curves), "rules": cleaning.RULES}
 
+    # ------------------------------------------------------------ recipes: built-in and user-defined
+    def recipe_list(user: str) -> dict:
+        return {k: {kk: vv for kk, vv in v.items() if not kk.startswith("_")} for k, v in infra.recipes.all(user).items()}
+
+    def resolve(user: str, name: str):
+        """A built-in recipe's name, or the user's compiled recipe of that name."""
+        if name in extract.RECIPES:
+            return name
+        r = infra.recipes.user_recipes(user).get(name)
+        if r is None:
+            raise HTTPException(400, f"unknown recipe {name}: it may be private to another user, or deleted")
+        try:
+            return recipes_mod.compile_recipe(r, extract.RECIPES)
+        except recipes_mod.RecipeError as e:
+            raise HTTPException(400, f"recipe {name}: {e}")
+
+    def recipe_call(fn, *a):
+        try:
+            return fn(*a)
+        except recipes_mod.RecipeError as e:
+            raise HTTPException(400, str(e))
+
     @app.get("/api/recipes")
-    def recipes():
-        return extract.RECIPES
+    def recipes(request: Request):
+        return recipe_list(user_of(request))
+
+    @app.get("/api/recipes/functions")
+    def recipe_functions():
+        """The functions a recipe expression may call, for the editor and the manual."""
+        return {"functions": {**recipes_mod.SIGNATURES, "attr": "attr('name', default): a numeric attribute of the curve (W, L, Vd, T...)"},
+                "names": {"x": "the sweep (x array)", "y": "the measured values (y array)", "n": "number of points",
+                          "pi": "π", "e": "e", "inf": "infinity", "nan": "not a number"},
+                "limits": {"expression": recipes_mod.MAX_EXPR, "steps": recipes_mod.MAX_STEPS}}
+
+    @app.post("/api/recipes/validate")
+    async def recipe_validate(request: Request):
+        return {"errors": recipes_mod.validate((await request.json()).get("recipe"), extract.RECIPES)}
+
+    @app.post("/api/recipes/save")
+    async def recipe_save(request: Request):
+        b = await request.json()
+        if len(json.dumps(b)) > recipes_mod.MAX_JSON + 1000:
+            raise HTTPException(413, "recipe too large")
+        return recipe_call(infra.recipes.save, b.get("folder", "user"), b.get("recipe") or {}, user_of(request))
+
+    @app.post("/api/recipes/delete")
+    async def recipe_delete(request: Request):
+        b = await request.json()
+        recipe_call(infra.recipes.delete, b.get("folder", "user"), str(b.get("name", "")), user_of(request))
+        return {"ok": True}
+
+    @app.post("/api/ws/{session}/recipes/try")
+    async def recipe_try(request: Request, session: str):
+        """Run an unsaved recipe on curves, with each step's value, for the recipe editor."""
+        h = handle(request, session)
+        b = await request.json()
+        r = recipe_call(recipes_mod.compile_recipe, b.get("recipe") or {})
+
+        def work():
+            sel = extract.recipe_curves(r, [m for i in b["ids"] if (m := h.metas_by_id().get(i))])[:200]
+            rows = [{"id": c["id"], **recipes_mod.run(r, c, None, trace=True).to_dict()}
+                    for c in get_curves(h, sel, b.get("excluded_points", {}), attrs=b.get("attrs"))]
+            vals = [x["value"] for x in rows if x["value"] is not None]
+            return {"rows": rows, "stats": stats.describe(vals)}
+
+        return await run_in_threadpool(work)
 
     @app.post("/api/ws/{session}/extract")
     async def extract_ep(request: Request, session: str):
         h = handle(request, session)
         b = await request.json()
+        recipe = resolve(user_of(request), b["recipe"])
 
         def work():
             curves = get_curves(h, b["ids"], b.get("excluded_points", {}), attrs=b.get("attrs"))
             rows = []
             for c in curves:
-                v = extract.run_recipe(b["recipe"], c, b.get("params"))
+                v = extract.run_any(recipe, c, b.get("params"))
                 rows.append({"id": c["id"], **v.to_dict()})
             vals = [r["value"] for r in rows if r["value"] is not None]
-            return {"recipe": b["recipe"], "unit": extract.RECIPES[b["recipe"]]["unit"], "rows": rows,
-                    "stats": stats.describe(vals)}
+            unit = extract.RECIPES[recipe]["unit"] if isinstance(recipe, str) else recipe.get("unit", "")
+            # Interp and Event: the unit of the axis they return, from the curves
+            unit = unit or next((r["method"].get("unit") for r in rows if r["method"].get("unit")), "")
+            return {"recipe": b["recipe"], "unit": unit, "rows": rows, "stats": stats.describe(vals)}
 
         return await run_in_threadpool(work)
 
@@ -357,6 +503,34 @@ def create_app(cfg: Config, proxy_secret: str | None, web_dist: Path | None = No
     def wf_get(request: Request, folder: str, name: str, owner: str = "", version: int | None = None):
         return wf_call(infra.workflows.get, folder, name, user_of(request), owner, version)
 
+    # ------------------------------------------------------------ script editor: sandbox check and API
+    @app.post("/api/scripts/check")
+    async def script_check(request: Request):
+        """The sandbox's refusals for a script, by line, for the editor to underline (runs nothing)."""
+        import re as _re
+        from .workflows.sandbox import check
+        out = []
+        for e in check(str((await request.json()).get("code", ""))):
+            m = _re.match(r"line (\d+): (.*)", e)
+            out.append({"line": int(m.group(1)), "message": m.group(2)} if m else {"line": 1, "message": e})
+        return {"errors": out}
+
+    @app.get("/api/scripts/api")
+    def script_api():
+        """The paillasse API and the modules a script may import, for completion in the editor."""
+        import inspect
+        from .workflows import runner, sandbox
+        methods = []
+        for name, f in inspect.getmembers(runner.Paillasse, inspect.isfunction):
+            if name.startswith("_"):
+                continue
+            sig = str(inspect.signature(f)).replace("(self, ", "(").replace("(self)", "()")
+            methods.append({"name": name, "signature": f"{name}{sig}", "doc": inspect.getdoc(f) or ""})
+        return {"methods": methods, "modules": sorted(sandbox.ALLOWED_MODULES),
+                "curve": [{"name": "id", "signature": "id", "doc": "The curve's id."},
+                          {"name": "arrays", "signature": "arrays()", "doc": inspect.getdoc(runner.Curve.arrays) or ""},
+                          {"name": "get", "signature": "get(attribute, default=None)", "doc": "An attribute of the curve (lot, wafer, device, meas, source_file…)."}]}
+
     @app.post("/api/workflows/validate")
     async def wf_validate(request: Request):
         return {"errors": validate_workflow((await request.json()).get("workflow"))}
@@ -381,7 +555,8 @@ def create_app(cfg: Config, proxy_secret: str | None, web_dist: Path | None = No
         attrs = b.get("attrs") or {}
         excl = b.get("excluded_points") or {}
         jed = cfg.config_json("jedec_defaults.json")
-        metas = {m["id"]: m for m in h.curve_metas()}
+        metas = h.metas_by_id()
+        mine = infra.recipes.user_recipes(user_of(request))
 
         def rpc(method: str, a: dict):
             if method == "curves":
@@ -401,10 +576,12 @@ def create_app(cfg: Config, proxy_secret: str | None, web_dist: Path | None = No
                     raise ValueError(f"no curve {a['id']}")
                 return {k: v.tolist() for k, v in c[0]["arrays"].items()}
             if method == "extract":
-                if a["recipe"] not in extract.RECIPES:
-                    raise ValueError(f"unknown recipe {a['recipe']} (recipes: {', '.join(extract.RECIPES)})")
-                sel = a.get("ids") or extract.recipe_curves(a["recipe"], [metas[i] for i in ids if i in metas])
-                return {c["id"]: extract.run_recipe(a["recipe"], c, a.get("params") or None).to_dict()["value"]
+                if a["recipe"] not in extract.RECIPES and a["recipe"] not in mine:
+                    raise ValueError(f"unknown recipe {a['recipe']} (recipes: {', '.join([*extract.RECIPES, *mine])})")
+                recipe = a["recipe"] if a["recipe"] in extract.RECIPES else recipes_mod.compile_recipe(mine[a["recipe"]], extract.RECIPES)
+                # among the given curves (or all), those the recipe runs on, as in an extraction window
+                sel = extract.recipe_curves(recipe, [metas[i] for i in (a.get("ids") or ids) if i in metas], a.get("params"))
+                return {c["id"]: extract.run_any(recipe, c, a.get("params") or None).to_dict()["value"]
                         for c in get_curves(h, sel, excl, attrs=attrs)}
             if method == "analyse":
                 kind = a["kind"]
@@ -449,8 +626,9 @@ def create_app(cfg: Config, proxy_secret: str | None, web_dist: Path | None = No
                                                  "commands": h.max_seq(), "user": h.user})
         imgs = {im.filename: await im.read() for im in images}
         template = cfg.config_dir / "template.pptx"
-        data = await run_in_threadpool(pptx_report.build, sp, imgs, template)
-        name = f"{h.name}-{time.strftime('%Y%m%d-%H%M%S')}.pptx"
+        graphs_only = sp.get("kind") == "graphs"  # File › Export graphs to PowerPoint: one slide per graph
+        data = await run_in_threadpool(pptx_report.build_graphs if graphs_only else pptx_report.build, sp, imgs, template)
+        name = f"{h.name}-{'graphs-' if graphs_only else ''}{time.strftime('%Y%m%d-%H%M%S')}.pptx"
         out = infra.files.user_dir(h.user) / "reports" / name
         out.write_bytes(data)
         return Response(data, media_type="application/vnd.openxmlformats-officedocument.presentationml.presentation",
@@ -460,10 +638,13 @@ def create_app(cfg: Config, proxy_secret: str | None, web_dist: Path | None = No
     pending_wb: set = set()
 
     def schedule_write_back(h, delay: float = 1.0):
-        """Write back at most once per `delay` seconds per workspace, and always on close."""
+        """Write back at most once per `delay` seconds per workspace, and always on close. A large
+        workspace waits longer (ten times its last write-back), so copying it never takes more than
+        a tenth of the time; the commands are safe meanwhile in the working copy and the browser."""
         if h.session in pending_wb:
             return
         pending_wb.add(h.session)
+        delay = max(delay, min(60.0, 10 * getattr(h, "write_s", 0.0)))
 
         async def later():
             await asyncio.sleep(delay)
@@ -498,9 +679,15 @@ def create_app(cfg: Config, proxy_secret: str | None, web_dist: Path | None = No
                     if h.readonly:
                         await socket.send_json({"type": "error", "code": "readonly", "seq": msg.get("seq")})
                         continue
-                    last = await run_in_threadpool(h.sync, msg["seq"], msg.get("commands", []), msg.get("state"))
+                    try:
+                        last, stored, state_ok = await run_in_threadpool(
+                            h.sync, msg["seq"], msg.get("commands", []), msg.get("state"), msg.get("history"),
+                            msg.get("patch"), msg.get("versions"))
+                    except (ValueError, KeyError, TypeError) as e:
+                        await socket.send_json({"type": "error", "code": "bad-sync", "message": str(e), "seq": msg.get("seq")})
+                        continue
                     schedule_write_back(h)
-                    await socket.send_json({"type": "ack", "seq": last})
+                    await socket.send_json({"type": "ack", "seq": last, "history": stored, "state": state_ok})
         except WebSocketDisconnect:
             pass
 

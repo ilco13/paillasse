@@ -1,6 +1,6 @@
 # Commands
 
-Everything you do in Paillasse is a **named command**: menus, buttons, keys, the command palette ([[Ctrl+K]]), workflows and tests all call the same commands. **Document commands** change the workspace: they are undoable ([[Ctrl+Z]]), saved and synced; **actions** open dialogs, windows or run jobs, and then call document commands.
+Everything you do in Paillasse is a **named command**: menus, buttons, keys, the command palette ([[Ctrl+K]]), workflows and tests all call the same commands. **Document commands** change the workspace: they are undoable ([[Ctrl+Z]]), saved and synced (a command copies only what it changes, and the sync sends only that change); **actions** open dialogs, windows or run jobs, and then call document commands.
 
 Each command below says where to find it. **Try it** runs a menu command now.
 
@@ -10,7 +10,7 @@ Each command below says where to find it. **Try it** runs a menu command now.
 
 ## Edit and history
 
-Undo and redo are in the title bar (↶ ↷); every document command is one undo step, whatever its size.
+Undo and redo are in the title bar (↶ ↷); every document command is one undo step, whatever its size. There is no limit on the number of steps, and the history is saved with the workspace: close it, reopen it next week, and you can still undo. Each step keeps only what it changed, so a long history stays small.
 
 {{command:edit.undo}}
 {{command:edit.redo}}
@@ -32,6 +32,7 @@ Undo and redo are in the title bar (↶ ↷); every document command is one undo
 {{command:curves.keep_only}}
 {{command:curves.hide}}
 {{command:curves.tag}}
+{{command:curves.untag}}
 
 ## Analyses
 
@@ -60,6 +61,7 @@ Extraction commands, one per recipe:
 {{command:window.dock}}
 {{command:window.mdi}}
 {{command:window.cascade}}
+{{command:window.restore_minimised}}
 {{command:window.tile}}
 {{command:window.fit}}
 

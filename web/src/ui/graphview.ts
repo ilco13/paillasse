@@ -1,5 +1,7 @@
 // Graph window: XY, box plot, cumulative distribution or wafer map, built from its settings.
 
+import type {PicturePart} from "./picture.ts"
+import {prefs} from "../prefs.ts"
 import {Plot} from "../graphs/adapter.ts"
 import {build, geometryCache, type Built} from "../graphs/build.ts"
 import {data, ensureArrays, fmt, selection, setSelection} from "../data.ts"
@@ -22,6 +24,11 @@ export class GraphView implements WinView {
   built: Built | null = null
   pending = false
   lastKey = ""
+  /** current view (zoom) of each panel, for display decimation; dropped when the axes change */
+  views: ({x?: [number, number]; y?: [number, number]; y2?: [number, number]} | undefined)[] = []
+  viewsFor = ""
+  private rangeTimer = 0
+  private sizeSeen = ""
 
   constructor(win: GraphWin) {
     this.id = win.id
@@ -34,6 +41,14 @@ export class GraphView implements WinView {
       e.preventDefault(); e.stopPropagation()
       selectionMenu(e.clientX, e.clientY, this.built?.ids ?? [])
     }, true)
+    // a new plot size changes which points are closer than a pixel: draw again once resizing stops
+    new ResizeObserver(() => {
+      const s = `${Math.round(this.body.clientWidth / 40)}x${Math.round(this.body.clientHeight / 40)}`
+      if (s === this.sizeSeen || !this.body.clientWidth) return
+      this.sizeSeen = s
+      clearTimeout(this.rangeTimer)
+      this.rangeTimer = window.setTimeout(() => this.update(), 250)
+    }).observe(this.body)
     this.element.addEventListener("pointerdown", () => { if (app.activeWin !== this.id) { app.activeWin = this.id; emit("active") } }, true)
     // drop a data browser selection onto the graph: adds a layer
     this.element.addEventListener("dragover", e => { if (e.dataTransfer?.types.includes(DRAG_TYPE)) { e.preventDefault(); this.element.classList.add("drop-hint") } })
@@ -69,7 +84,11 @@ export class GraphView implements WinView {
       }
     }
     let b: Built
-    try { b = build(w, app.dark) } catch (e) { this.head.textContent = `Error: ${(e as Error).message}`; return }
+    const axes = [w.type, w.x, w.y, w.y2, w.xlog, w.ylog, w.y2log, w.panelsBy].join("|")
+    if (axes !== this.viewsFor) { this.views = []; this.viewsFor = axes }
+    const size = this.plots.length ? this.plots.map(p => ({w: p.el.clientWidth, h: p.el.clientHeight}))
+      : [{w: this.body.clientWidth || 1400, h: this.body.clientHeight || 900}]
+    try { b = build(w, app.dark, store.doc, {px: size, views: this.views}) } catch (e) { this.head.textContent = `Error: ${(e as Error).message}`; return }
     // fetch arrays the graph needs, then rebuild
     const missing = b.ids.filter(id => !data.arrays.has(id))
     if (missing.length) {
@@ -88,6 +107,12 @@ export class GraphView implements WinView {
       this.plots.push(new Plot(plotEl, {
         onSelect: (glyph, indices, op) => this.onSelect(idx, glyph, indices, op),
         onMove: (x, y, y2) => { app.cursor = {x, y, y2}; emit("cursor") },
+        onRanges: (x, y, y2) => {
+          // zoom or pan: thin the points again for the new view, once the gesture stops
+          this.views[idx] = {x, y, y2}
+          clearTimeout(this.rangeTimer)
+          this.rangeTimer = window.setTimeout(() => this.update(), 150)
+        },
       }, {dark: app.dark}))
     }
     while (this.plots.length > b.scenes.length) { this.plots.pop()!.dispose(); this.boxes.pop()!.remove() }
@@ -103,6 +128,9 @@ export class GraphView implements WinView {
     const nEx = b.ids.filter(id => store.doc.excluded[id]).length
     this.head.append(h("b", {}, w.title), h("span", {class: "muted"}, `${b.ids.length} curves${nEx ? `, ${nEx} excluded` : ""}`),
       h("span", {class: "muted"}, `· ${selection.mode} mode`))
+    if (b.drawn) this.head.append(h("span", {class: "muted", "data-drawn": `${b.drawn.shown}/${b.drawn.total}`,
+      title: "Points closer than a pixel to the previous one are not drawn; zoom in to see them. Every point is used in analyses, selections and exported pictures."},
+      `· ${b.drawn.shown.toLocaleString("en")} of ${b.drawn.total.toLocaleString("en")} points drawn`))
     for (const [k, v] of Object.entries(b.errors)) this.head.append(h("span", {class: "err-text"}, `${k}: ${v}`))
     for (const wv of b.warnings) this.head.append(h("span", {class: "warn-text"}, wv))
     if (!b.ids.length && !Object.keys(b.errors).length) this.head.append(h("span", {class: "muted"}, "— no data: drag a selection from the data browser here"))
@@ -124,11 +152,12 @@ export class GraphView implements WinView {
     const curves = new Set<string>()
     const points = new Map<string, Set<number>>()
     for (const i of indices) {
-      const p = pk[i]
+      const p = pk.at(i)
       if (!p) continue
-      for (const c of p.curve.split(",")) {
+      // a drawn point also stands for the points merged into it by display decimation
+      for (const q of p.more ? [p, ...p.more] : [p]) for (const c of q.curve.split(",")) {
         curves.add(c)
-        if (p.point >= 0) { const s = points.get(c) ?? new Set(); s.add(p.point); points.set(c, s) }
+        if (q.point >= 0) { const s = points.get(c) ?? new Set(); s.add(q.point); points.set(c, s) }
       }
     }
     setSelection(curves, selection.mode === "point" ? points : null, this.id, op)
@@ -144,6 +173,14 @@ export class GraphView implements WinView {
     return out
   }
 
+  pictureParts(): PicturePart[] {
+    const w = this.win
+    // a dark screen exported in the light theme: the scenes built for the light theme
+    // the picture has every point (no display decimation), in the picture's theme
+    const full = w ? build(w, prefs.export.theme === "light" ? false : app.dark, store.doc, {full: true}).scenes : null
+    return this.plots.map((plot, i) => ({plot, label: this.boxes[i]?.firstChild?.textContent || undefined, scene: full?.[i]?.scene}))
+  }
+
   dispose() { for (const p of this.plots) p.dispose(); this.plots = [] }
   focusTarget() { return this.body }
 }
@@ -155,7 +192,7 @@ export function newGraphWin(type: GraphWin["type"], layerSel: string, defaults: 
     layers: [{id: newId("L"), selection: layerSel, label: layerSel || "all", visible: true}],
     x: "Vg", y: "abs(Id)", y2: "", filter: "", secondary: "", groupBy: "",
     colourBy: "", lineBy: "", markerBy: "", panelsBy: "", xlog: false, ylog: false, y2log: false,
-    excludedStyle: "grey", prob: "normal", stat: "median", legend: "top_left", marks: [],
+    excludedStyle: prefs.excludedStyle, prob: "normal", stat: "median", legend: prefs.legend, marks: [],
   }
   return {...base, ...defaults, id, kind: "graph", type}
 }

@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import ssl
+from urllib.parse import urlsplit
 
 import aiohttp
 from aiohttp import web
@@ -22,12 +23,34 @@ HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", 
        "transfer-encoding", "upgrade", "host", "content-length"}
 
 
+def cross_site(req: web.Request) -> str | None:
+    """Why a request must not get the user's identity, or None. The proxy adds the identity to
+    every request, so a page from another site must not be able to send one through the user's
+    browser (cross-site request forgery, and WebSocket hijacking: browsers do not apply the
+    same-origin policy to WebSockets). Browsers send Origin on cross-site POSTs and on every
+    WebSocket opening, and Sec-Fetch-Site on all requests."""
+    origin = req.headers.get("Origin")
+    ws = req.headers.get("Upgrade", "").lower() == "websocket"
+    if origin is not None:
+        if origin == "null" or urlsplit(origin).netloc.lower() != req.host.lower():
+            return f"cross-origin request from {origin}"
+    elif ws and req.headers.get("Sec-WebSocket-Key"):
+        return "a WebSocket opening without Origin"
+    site = req.headers.get("Sec-Fetch-Site")
+    if site is not None and site not in ("same-origin", "none") and (ws or req.method not in ("GET", "HEAD", "OPTIONS")):
+        return f"a {site} request"
+    return None
+
+
 def make_proxy(backend: str, user: str, secret: str, identity_header: str, upload_limit_mb: int) -> web.Application:
     app = web.Application(client_max_size=upload_limit_mb * 1024 * 1024)
     session: dict = {}
 
     async def on_startup(_app):
-        session["s"] = aiohttp.ClientSession(auto_decompress=False, timeout=aiohttp.ClientTimeout(total=None))
+        # Idle backend connections are dropped well before the backend closes them itself
+        # (cli.py: timeout_keep_alive), so a pooled connection is never reused as it closes.
+        session["s"] = aiohttp.ClientSession(connector=aiohttp.TCPConnector(keepalive_timeout=2),
+                                             auto_decompress=False, timeout=aiohttp.ClientTimeout(total=None))
 
     async def on_cleanup(_app):
         await session["s"].close()
@@ -43,12 +66,20 @@ def make_proxy(backend: str, user: str, secret: str, identity_header: str, uploa
         return h
 
     async def handler(req: web.Request):
+        why = cross_site(req)
+        if why:
+            return web.Response(status=403, text=f"Refused: {why}", headers={"Content-Security-Policy": CSP})
         if req.headers.get("Upgrade", "").lower() == "websocket":
             return await ws_handler(req)
         url = backend + req.rel_url.path_qs
         body = await req.read()
         try:
-            return await forward(req, url, body)
+            try:
+                return await forward(req, url, body)
+            except aiohttp.ServerDisconnectedError:
+                if req.method not in ("GET", "HEAD"):
+                    raise
+                return await forward(req, url, body)  # a stale pooled connection: safe to resend a read
         except aiohttp.ClientConnectorError:
             return web.Response(status=503, text="Paillasse is starting or stopped: retry in a moment",
                                 headers={"Content-Security-Policy": CSP, "Retry-After": "2"})

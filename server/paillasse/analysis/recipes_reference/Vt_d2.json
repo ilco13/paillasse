@@ -1,0 +1,17 @@
+{
+ "name": "Vt_d2",
+ "label": "Vt at the maximum of d²Id/dVg² (transconductance change)",
+ "unit": "V",
+ "reference": "H.-S. Wong, M. H. White, T. J. Krutsick, R. V. Booth, \"Modeling of transconductance degradation and extraction of threshold voltage in thin oxide MOSFETs\", Solid-State Electronics 30 (9), 953-968, 1987",
+ "description": "Vt is the gate voltage where the transconductance changes fastest. The current is smoothed before each derivative to keep the noise from the second derivative.",
+ "needs": {"meas": "Id(Vg)", "secondary": "lin"},
+ "params": {"points": 5},
+ "steps": [
+  {"name": "i", "expr": "smooth(abs(y), points)"},
+  {"name": "gm", "expr": "smooth(d(i, x), points)"},
+  {"name": "g2", "expr": "smooth(d(gm, x), points)"},
+  {"name": "k", "expr": "argmax(g2)"}
+ ],
+ "result": "x[k]",
+ "construction": [{"type": "point", "x": "x[k]", "y": "abs(y)[k]", "label": "max d²Id/dVg²"}]
+}

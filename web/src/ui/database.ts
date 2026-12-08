@@ -4,9 +4,10 @@
 // overrides the source everywhere (graphs, filters, analyses). Every change is one db.* command,
 // so one undo step, whatever its size; rules keep who, when and how many values they changed.
 
+import {csvCell} from "../xlsx.ts"
 import {attr, data, DB_LEVELS, ensureArrays, fmt, itemKey, scalarOf, selection, setSelection, visibleIds} from "../data.ts"
 import {newId, store, type DatabaseWin, type DbColumn, type DbLevel} from "../store.ts"
-import {app, emit, type WinView} from "./app.ts"
+import {app, emit, showWindow, type WinView} from "./app.ts"
 import {contextMenu, dialog, download, h, toast} from "./dom.ts"
 
 export const LEVEL_LABEL: Record<DbLevel, string> = {maskset: "Maskset", lot: "Lot", wafer: "Wafer", die: "Die", device: "Device", testplan: "Test plan"}
@@ -101,7 +102,6 @@ export function parseCsv(text: string): string[][] {
   return rows
 }
 
-const csvCell = (v: any) => { const s = v === null || v === undefined ? "" : String(v); return /[",\n;]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s }
 
 export function tableCsv(t: DbTable): string {
   const cols = [...IDENTITY[t.level], ...t.source, ...t.extracted, ...t.manual.map(c => c.name)]
@@ -239,7 +239,7 @@ export function openDatabase(level?: DbLevel) {
   if (open) {
     if (level && open.level !== level) store.dispatch("window.set", {id: open.id, patch: {level}})
     app.activeWin = open.id
-    app.dv?.getPanel(open.id)?.api.setActive()
+    showWindow(open.id)
     emit("active")
     return open.id
   }

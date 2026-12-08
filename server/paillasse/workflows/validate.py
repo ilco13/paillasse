@@ -57,6 +57,59 @@ def check_schema(v, s: dict, path: str = "") -> list[str]:
     return errs
 
 
+def _value_errors(where: str, spec: dict, v) -> list[str]:
+    """A parameter's (or a table cell's) value against its type."""
+    t = spec["type"]
+    if v is None:
+        return []
+    if t == "number" and not _is(v, "number"):
+        return [f"{where}: must be a number"]
+    if t == "boolean" and not isinstance(v, bool):
+        return [f"{where}: must be true or false"]
+    if t == "text" and not isinstance(v, str):
+        return [f"{where}: must be text"]
+    if t == "choice" and spec.get("choices") and v not in spec["choices"]:
+        return [f"{where}: '{v}' is not one of the choices"]
+    if t == "files" and not (isinstance(v, list) and all(isinstance(x, str) for x in v)):
+        return [f"{where}: must be a list of file paths"]
+    return []
+
+
+def _param_errors(p: dict) -> list[str]:
+    name, t = p["name"], p["type"]
+    errs = []
+    if t == "choice" and not p.get("choices"):
+        errs.append(f"params: '{name}' is a choice without choices")
+    if t != "table":
+        if p.get("columns"):
+            errs.append(f"params: '{name}' has columns but is not a table")
+        if "default" in p:
+            errs += _value_errors(f"params: '{name}' default", p, p["default"])
+        return errs
+    cols = p.get("columns") or []
+    if not cols:
+        return [f"params: '{name}' is a table without columns"]
+    names = [c["name"] for c in cols]
+    for d in sorted({n for n in names if names.count(n) > 1}):
+        errs.append(f"params: '{name}' has the column '{d}' twice")
+    for c in cols:
+        if c["type"] == "choice" and not c.get("choices"):
+            errs.append(f"params: '{name}' column '{c['name']}' is a choice without choices")
+        if "default" in c:
+            errs += _value_errors(f"params: '{name}' column '{c['name']}' default", c, c["default"])
+    rows = p.get("default", [])
+    if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
+        return errs + [f"params: '{name}' default must be a list of rows ({{column: value}})"]
+    spec = {c["name"]: c for c in cols}
+    for i, r in enumerate(rows):
+        for k, v in r.items():
+            if k not in spec:
+                errs.append(f"params: '{name}' row {i + 1}: unknown column '{k}'")
+            else:
+                errs += _value_errors(f"params: '{name}' row {i + 1} '{k}'", spec[k], v)
+    return errs
+
+
 def validate(wf) -> list[str]:
     """All errors, as sentences; empty when the workflow is valid."""
     errs = check_schema(wf, SCHEMA)
@@ -75,11 +128,19 @@ def validate(wf) -> list[str]:
                 errs.append(f"steps[{i}] ({s['id']}): script: {e}")
     names = [p["name"] for p in wf["params"]]
     for p in wf["params"]:
-        if p["type"] == "choice" and not p.get("choices"):
-            errs.append(f"params: '{p['name']}' is a choice without choices")
+        errs += _param_errors(p)
     used = set(re.findall(r"\$\{(\w+)\}", json.dumps(wf["steps"])))
     for u in sorted(used - set(names)):
         errs.append(f"steps use the parameter ${{{u}}}, which is not declared in params")
+    by_name = {p["name"]: p for p in wf["params"]}
+    for i in wf["inputs"]:
+        src = i.get("from_param")
+        if src is not None:
+            p = by_name.get(src)
+            if not p:
+                errs.append(f"inputs: '{i['name']}' takes its files from '{src}', which is not declared in params")
+            elif p["type"] != "files" and not (p["type"] == "table" and any(c["type"] == "files" for c in p.get("columns", []))):
+                errs.append(f"inputs: '{i['name']}' takes its files from '{src}', which holds no files (a files parameter or a table with files columns)")
     for i, a in enumerate(wf.get("adapt", [])):
         if a.get("step") and a["step"] not in ids:
             errs.append(f"adapt[{i}]: unknown step '{a['step']}'")

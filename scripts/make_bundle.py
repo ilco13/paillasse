@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Build the offline bundle: one zip with an embedded Python 3.13, the pinned packages, the built
-web app and the mock data. Unzip anywhere and double-click start-paillasse.cmd: no installer, no
+web app and the example HDF5 files. Unzip anywhere and double-click start-paillasse.cmd: no installer, no
 network, no administrator rights.
 
     python scripts/make_bundle.py [--platform win_amd64] [--out dist] [--python-zip FILE] [--no-data]
 
 Needs network while building (python.org embeddable zip and wheels from the package registry),
 unless --python-zip and a wheel folder (--wheels DIR) are given. The web app must be built first
-(scripts/setup_dev.py). The mock data is generated with the fixed seed, so every bundle holds the
-same data and true values.
+(scripts/setup_dev.py). The example files are the committed ones (examples/hdf5), so every bundle
+holds the same data and true values.
 """
 
 import argparse
@@ -32,7 +32,7 @@ def main() -> None:
     ap.add_argument("--out", default=str(ROOT / "dist"))
     ap.add_argument("--python-zip", help="embeddable Python zip already downloaded")
     ap.add_argument("--wheels", help="folder of wheels already downloaded (pip download)")
-    ap.add_argument("--no-data", action="store_true", help="leave the mock data out (generated at first start)")
+    ap.add_argument("--no-data", action="store_true", help="leave the example HDF5 files out")
     ap.add_argument("--no-python", action="store_true", help="no embedded Python (for a test on Linux)")
     a = ap.parse_args()
 
@@ -75,10 +75,9 @@ def main() -> None:
             cmd += ["--no-index", "--find-links", a.wheels]
         subprocess.run(cmd, check=True)
 
-    # mock data with its true values (seeded: identical in every bundle)
+    # the example HDF5 files and their true values (read-only, next to the program)
     if not a.no_data:
-        from paillasse.mock.generator import generate
-        generate(stage / "paillasse-data" / "hdf5")
+        shutil.copytree(ROOT / "examples", stage / "examples")
 
     zpath = out / f"paillasse-{__version__}-{a.platform if not a.no_python else 'nopython'}.zip"
     with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:

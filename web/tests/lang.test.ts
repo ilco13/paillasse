@@ -62,6 +62,12 @@ test("filters", () => {
   ] as [string, boolean][]) assert.equal(matches(parseFilter(src), get), exp, src)
 })
 
+test("a curve with several tags matches each of them", () => {
+  const get = (k: string) => k === "tag" ? "odd,HTS_Vt_cc,HTS_Ioff" : undefined
+  for (const [src, exp] of [["tag=HTS_Vt_cc", true], ["tag=HTS_Ioff", true], ["tag=HTS_R", false], ["tag!=HTS_R", true],
+    ["tag!=odd", false], ["tag in (x, HTS_Ioff)", true]] as [string, boolean][]) assert.equal(matches(parseFilter(src), get), exp, src)
+})
+
 test("group by", () => {
   const g = parseGroupBy("(device, Vd), lot show median, min-max")
   assert.deepEqual(g, {unit: ["device", "Vd"], groups: ["lot"], show: ["median", "min-max"]})
@@ -69,4 +75,28 @@ test("group by", () => {
   assert.deepEqual(parseGroupBy("(die), wafer"), {unit: ["die"], groups: ["wafer"], show: []})
   assert.deepEqual(parseGroupBy("wafer"), {unit: [], groups: ["wafer"], show: []})
   assert.throws(() => parseGroupBy("lot show average"), LangError)
+})
+
+test("sg: Savitzky–Golay on any spacing keeps a quadratic and reduces noise", async () => {
+  const {savgol} = await import("../src/lang/expr.ts")
+  const x = Float64Array.from({length: 60}, (_, i) => i * 0.02 + (i % 3) * 0.004)  // uneven steps
+  const q = x.map(v => 2 - 3 * v + 5 * v * v)
+  const s = savgol(x, q, 7)
+  for (let i = 0; i < x.length; i++) assert.ok(Math.abs(s[i] - q[i]) < 1e-9, `point ${i}`)
+  let seed = 1
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647 - 0.5)
+  const noisy = q.map(v => v + 0.05 * rnd())
+  const sm = savgol(x, noisy, 9)
+  const err = (a: Float64Array) => Math.sqrt(a.reduce((t, v, i) => t + (v - q[i]) ** 2, 0) / a.length)
+  assert.ok(err(sm) < 0.6 * err(noisy))
+  const y = parseExpr("sg(Id, 3)")
+  assert.equal((evaluate(y, ctx) as Float64Array).length, 4)
+})
+
+test("names are the curve's own: Object's members are not attributes or saved expressions", () => {
+  const c: EvalCtx = {...ctx, attr: n => (Object.hasOwn({W: 2}, n) ? ({W: 2} as Record<string, number>)[n] : undefined), saved: {gm: "d(Id)/d(Vg)"}}
+  for (const n of ["constructor", "__proto__", "toString", "hasOwnProperty"]) {
+    assert.throws(() => evaluate(parseExpr(n), c), /missing/, n)
+  }
+  assert.equal(evaluate(parseExpr("W*2"), c), 4)
 })

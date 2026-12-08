@@ -29,6 +29,11 @@ def test_company_implementations_are_selected_by_config(root):
     _set(root, "identity", "portal-header")
     inf = build(load_config(root), SECRET)
     assert isinstance(inf.identity, company.PortalHeaderIdentity)
+    # the user name becomes a folder name: a header that is not a plain name is no identity
+    h = inf.cfg.identity_header.lower()
+    assert inf.identity.user_from_headers({h: "j.doe@corp"}) == "j.doe@corp"
+    for bad in ("../alice", "a/b", "..", "", "x\\y"):
+        assert inf.identity.user_from_headers({h: bad}) is None, bad
 
 
 def test_unknown_implementation_is_a_clear_error(root):

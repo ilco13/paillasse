@@ -40,6 +40,7 @@ CREATE TABLE IF NOT EXISTS variables (curve_id TEXT, name TEXT, dims TEXT, dtype
 CREATE TABLE IF NOT EXISTS sources (path TEXT PRIMARY KEY, hash TEXT, first_loaded TEXT);
 CREATE TABLE IF NOT EXISTS commands (seq INTEGER PRIMARY KEY, at TEXT, user TEXT, cmd TEXT);
 CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS history (idx INTEGER PRIMARY KEY, step TEXT);
 """
 
 
@@ -80,6 +81,51 @@ def migrate(c: sqlite3.Connection) -> None:
         c.commit()
 
 
+def apply_patch(doc, ops: list[dict]):
+    """Apply a patch from the browser (web/src/history.ts): {p: path, v: value} sets (creating
+    missing parents), {p: path, d: 1} deletes an object key, {p: path, t: n} truncates an array.
+    The document is changed in place and returned."""
+    holder = {"r": doc}
+    for op in ops:
+        path = ["r", *op["p"]]
+        node = holder
+        for i, k in enumerate(path[:-1]):
+            nxt = node[k] if (isinstance(node, dict) and k in node) or (isinstance(node, list) and isinstance(k, int) and k < len(node)) else None
+            if not isinstance(nxt, (dict, list)):
+                nxt = [] if isinstance(path[i + 1], int) else {}
+                _put(node, k, nxt)
+            node = nxt
+        last = path[-1]
+        if "v" in op:
+            _put(node, last, op["v"])
+        elif op.get("d") == 1:
+            if not isinstance(node, dict):
+                raise ValueError("bad patch: delete in an array")
+            node.pop(last, None)
+        elif "t" in op:
+            arr = node[last]
+            if not isinstance(arr, list):
+                raise ValueError("bad patch: truncate on something that is not an array")
+            del arr[int(op["t"]):]
+        else:
+            raise ValueError("bad patch operation")
+    return holder["r"]
+
+
+def _put(node, k, v):
+    if isinstance(node, list):
+        k = int(k)
+        if k < len(node):
+            node[k] = v
+        elif k == len(node):
+            node.append(v)
+        else:
+            node.extend([None] * (k - len(node)))
+            node.append(v)
+    else:
+        node[k] = v
+
+
 @dataclass
 class Handle:
     owner: str
@@ -94,6 +140,11 @@ class Handle:
     curves_cache: dict = field(default_factory=dict)  # id -> {meta, arrays}
     dirty: bool = False
     last_seq: int = 0
+    _metas: list | None = None  # curve_metas, parsed once (invalidated when curves are added)
+    _metas_by_id: dict | None = None
+    write_s: float = 0.0  # how long the last write-back took
+    # state parts as last received whole or patched, with their version: a patch applies to them
+    _state_cache: dict = field(default_factory=dict)
 
     @property
     def key(self) -> str:
@@ -133,13 +184,40 @@ class Handle:
                 if cv.source.get("file"):
                     self.conn.execute("INSERT OR IGNORE INTO sources VALUES (?,?,?)", (cv.source["file"], cv.source["hash"], now))
                 self.curves_cache[cv.id] = {"meta": m, "arrays": {k: np.asarray(v, float) for k, v in cv.arrays.items()}}
+            self._metas = self._metas_by_id = None
         self.dirty = True
 
     def curve_metas(self) -> list[dict]:
+        """Every curve's metadata. Parsed from the database once, then served from memory until
+        curves are added (callers must not modify the dictionaries)."""
         with self.lock:  # one connection serves the request threads: reads take the lock too
-            rows = self.conn.execute("SELECT id, load_id, attrs, units, x, y, names, n FROM curves").fetchall()
-        return [{"id": r[0], "load_id": r[1], "attrs": json.loads(r[2]), "units": json.loads(r[3]), "x": r[4], "y": r[5],
-                 "names": json.loads(r[6]), "n": r[7]} for r in rows]
+            if self._metas is None:
+                rows = self.conn.execute("SELECT id, load_id, attrs, units, x, y, names, n FROM curves").fetchall()
+                self._metas = [{"id": r[0], "load_id": r[1], "attrs": json.loads(r[2]), "units": json.loads(r[3]), "x": r[4],
+                                "y": r[5], "names": json.loads(r[6]), "n": r[7]} for r in rows]
+                self._metas_by_id = {m["id"]: m for m in self._metas}
+            return self._metas
+
+    def metas_by_id(self) -> dict[str, dict]:
+        self.curve_metas()
+        return self._metas_by_id  # type: ignore[return-value]
+
+    def arrays_many(self, ids: list[str]) -> dict[str, dict[str, np.ndarray]]:
+        """Arrays of many curves: those not in memory are read in batches of 500, not one query each."""
+        out = {cid: self.curves_cache[cid]["arrays"] for cid in ids if cid in self.curves_cache}
+        todo = [cid for cid in dict.fromkeys(ids) if cid not in out]
+        for i in range(0, len(todo), 500):
+            chunk = todo[i:i + 500]
+            with self.lock:
+                rows = self.conn.execute(f"SELECT curve_id, name, data FROM variables WHERE curve_id IN ({','.join('?' * len(chunk))})",
+                                         chunk).fetchall()
+            got: dict[str, dict] = {}
+            for cid, name, d in rows:
+                got.setdefault(cid, {})[name] = np.frombuffer(d, dtype="<f8").copy()
+            for cid, arrs in got.items():
+                self.curves_cache[cid] = {"arrays": arrs}
+                out[cid] = arrs
+        return out
 
     def arrays(self, curve_id: str) -> dict[str, np.ndarray]:
         c = self.curves_cache.get(curve_id)
@@ -158,10 +236,22 @@ class Handle:
             return [{"path": p, "hash": h, "first_loaded": t} for p, h, t in self.conn.execute("SELECT * FROM sources").fetchall()]
 
     # -- commands and state -----------------------------------------------------
-    def sync(self, seq: int, commands: list[dict], state: dict | None) -> int:
-        """Append commands (idempotent by seq) and store the document state. Returns the last seq."""
+
+    def sync(self, seq: int, commands: list[dict], state: dict | None, history: dict | None = None,
+             patch: dict | None = None, versions: dict | None = None) -> tuple[int, bool, bool]:
+        """Append commands (idempotent by seq), store the document state and the changed part of
+        the undo history. Returns the last seq, whether the history was stored (it is refused,
+        and nothing of it written, when it would leave a gap: the browser then sends all of it),
+        and whether the state patches applied.
+
+        State parts come whole (`state`, with their version in `versions`) or as a patch on the
+        version the server holds (`patch` = {key: {from, ops}}, ops as in web/src/history.ts). A
+        patch on another version is refused, nothing of it applied: the browser then sends the
+        part whole."""
         self._check_write()
         now = time.strftime("%Y-%m-%d %H:%M:%S")
+        stored = True
+        state_ok = True
         with self.lock, self.conn:
             for i, cmd in enumerate(commands):
                 s = int(cmd.get("seq", seq - len(commands) + 1 + i))
@@ -169,14 +259,52 @@ class Handle:
             if state is not None:
                 for k, v in state.items():
                     self.conn.execute("INSERT OR REPLACE INTO state VALUES (?, ?)", (k, json.dumps(v)))
+                    ver = (versions or {}).get(k)
+                    self._state_cache[k] = (int(ver), v) if isinstance(ver, int) else None
+            for k, p in (patch or {}).items():
+                cached = self._state_cache.get(k)
+                if not cached or cached[0] != int(p["from"]):
+                    state_ok = False
+                    continue
+                try:
+                    v = apply_patch(cached[1], p["ops"])
+                except (ValueError, KeyError, TypeError, IndexError):
+                    # the copy may be half changed: forget it, the browser sends the part whole
+                    self._state_cache.pop(k, None)
+                    state_ok = False
+                    continue
+                self.conn.execute("INSERT OR REPLACE INTO state VALUES (?, ?)", (k, json.dumps(v)))
+                self._state_cache[k] = (int(p["from"]) + 1, v)
+            if history is not None:
+                stored = self._store_history(history)
             row = self.conn.execute("SELECT MAX(seq) FROM commands").fetchone()
             self.last_seq = int(row[0] or 0)
         self.dirty = True
-        return self.last_seq
+        return self.last_seq, stored, state_ok
+
+    def _store_history(self, history: dict) -> bool:
+        """history = {from, steps, n, pos}: steps replace entries from `from` on; the history has n
+        steps, the first `pos` of which are done (undoable), the rest undone (redoable)."""
+        start, steps, n, pos = int(history["from"]), history["steps"], int(history["n"]), int(history["pos"])
+        if not (0 <= start and start + len(steps) == n and 0 <= pos <= n):
+            raise ValueError("malformed undo history")
+        have = self.conn.execute("SELECT COUNT(*), COALESCE(MAX(idx) + 1, 0) FROM history").fetchone()
+        if have[0] != have[1] or start > have[0]:
+            return False
+        self.conn.execute("DELETE FROM history WHERE idx >= ?", (start,))
+        self.conn.executemany("INSERT INTO history VALUES (?, ?)", ((start + i, json.dumps(st)) for i, st in enumerate(steps)))
+        self.conn.execute("INSERT OR REPLACE INTO state VALUES ('history_pos', ?)", (json.dumps(pos),))
+        self.conn.execute("DELETE FROM state WHERE key IN ('undo', 'redo')")  # the old format: whole documents
+        return True
 
     def state(self) -> dict:
         with self.lock:
-            return {k: json.loads(v) for k, v in self.conn.execute("SELECT key, value FROM state").fetchall()}
+            st = {k: json.loads(v) for k, v in self.conn.execute("SELECT key, value FROM state").fetchall()}
+            try:
+                st["history"] = [json.loads(v) for (v,) in self.conn.execute("SELECT step FROM history ORDER BY idx")]
+            except sqlite3.OperationalError:  # opened read-only before the table existed
+                st["history"] = []
+            return st
 
     def commands(self) -> list[dict]:
         with self.lock:
@@ -187,17 +315,38 @@ class Handle:
             row = self.conn.execute("SELECT MAX(seq) FROM commands").fetchone()
         return int(row[0] or 0)
 
-    def changed_sources(self, data_root: Path) -> list[dict]:
+    def changed_sources(self, resolve) -> list[dict]:
+        """Source files gone or changed since they were loaded. resolve(path) -> Path | None."""
         from ..data.hdf5_reader import file_hash
 
         out = []
         for s in self.sources():
-            p = data_root / s["path"]
-            if not p.exists():
+            p = resolve(s["path"])
+            if p is None or not p.exists():
                 out.append({"path": s["path"], "problem": "missing"})
             elif file_hash(p) != s["hash"]:
                 out.append({"path": s["path"], "problem": "changed since loaded"})
         return out
+
+
+_BAD_NAME = set('/\\:*?"<>|')
+
+
+def check_name(name: str, what: str) -> None:
+    if (not isinstance(name, str) or not name or len(name) > 120 or name.startswith(".") or name != name.strip()
+            or any(ch in _BAD_NAME or ord(ch) < 32 for ch in name)):
+        raise ValueError(f"invalid {what} name: {name!r}" if isinstance(name, str) else f"invalid {what} name")
+
+
+def _meta_of(p: Path) -> dict:
+    try:
+        c = sqlite3.connect(f"file:{p}?mode=ro", uri=True)
+        try:
+            return dict(c.execute("SELECT key, value FROM meta").fetchall())
+        finally:
+            c.close()
+    except sqlite3.Error:
+        return {"error": "unreadable"}
 
 
 class WorkspaceManager:
@@ -207,19 +356,23 @@ class WorkspaceManager:
         self._lock = threading.Lock()
 
     def ref_path(self, owner: str, name: str) -> Path:
+        """The file of a workspace. Names and owners come from the browser: they are checked so a
+        name never leaves the owner's workspaces folder ('../x', 'a/b', '.hidden')."""
+        check_name(owner, "user")
+        check_name(name, "workspace")
         return self.infra.files.user_dir(owner) / "workspaces" / f"{name}.paillasse"
+
+    def _known_owner(self, owner: str, user: str) -> None:
+        # another user's folder is never created by a request that names them
+        if owner != user and owner not in self.infra.files.list_users():
+            raise FileNotFoundError(f"workspace {owner} not found")
 
     def list(self, user: str) -> list[dict]:
         out = []
         for owner in self.infra.files.list_users():
             d = self.infra.files.user_dir(owner) / "workspaces"
             for p in sorted(d.glob("*.paillasse")):
-                try:
-                    c = sqlite3.connect(f"file:{p}?mode=ro", uri=True)
-                    meta = dict(c.execute("SELECT key, value FROM meta").fetchall())
-                    c.close()
-                except sqlite3.Error:
-                    meta = {"error": "unreadable"}
+                meta = _meta_of(p)
                 private = meta.get("private") == "1"
                 if owner != user and private:
                     continue
@@ -230,8 +383,6 @@ class WorkspaceManager:
         return out
 
     def create(self, owner: str, name: str) -> None:
-        if not name or any(ch in name for ch in '/\\:*?"<>|'):
-            raise ValueError("invalid workspace name")
         ref = self.ref_path(owner, name)
         if ref.exists():
             raise FileExistsError(f"workspace '{name}' exists")
@@ -241,9 +392,15 @@ class WorkspaceManager:
 
     def open_ws(self, owner: str, name: str, user: str, readonly: bool, session: str | None = None,
                 takeover: bool = False) -> Handle:
+        self._known_owner(owner, user)
         ref = self.ref_path(owner, name)
-        if not ref.exists():
-            raise FileNotFoundError(f"workspace {owner}/{name} not found")
+        if not ref.exists() or (owner != user and _meta_of(ref).get("private") == "1"):
+            raise FileNotFoundError(f"workspace {owner}/{name} not found")  # private: as if it did not exist
+        old = self.open.get(session or "")
+        if old is not None and (old.user != user or old.key != f"{owner}/{name}"):
+            session = None  # a session id is the client's to reuse (reopen after a restart), not another's
+        if old is not None and session:
+            self.close(session)  # the same workspace reopened under its own session id: no leaked handle
         session = session or uuid.uuid4().hex
         key = f"{owner}/{name}"
         if owner != user:
@@ -284,6 +441,7 @@ class WorkspaceManager:
     def write_back(self, h: Handle) -> None:
         if h.readonly or not h.dirty:
             return
+        t0 = time.perf_counter()
         with h.lock:
             h.conn.commit()
             tmp = h.work_path.with_name(h.work_path.name + ".snap")
@@ -294,6 +452,7 @@ class WorkspaceManager:
             tmp.unlink(missing_ok=True)
             h.dirty = False
         self.index(h)
+        h.write_s = time.perf_counter() - t0
 
     def index(self, h: Handle) -> None:
         state = h.state()

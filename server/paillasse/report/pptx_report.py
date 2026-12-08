@@ -18,6 +18,7 @@ def _prs(template: Path | None) -> Presentation:
         return Presentation(str(template))
     prs = Presentation()
     prs.slide_width, prs.slide_height = Inches(13.333), Inches(7.5)
+    prs.neutral = True  # python-pptx's default layouts are drawn for 4:3: titles are re-placed
     return prs
 
 
@@ -31,8 +32,11 @@ def _layout(prs, *names, fallback=5):
 def _title_only(prs, title: str):
     s = prs.slides.add_slide(_layout(prs, "Title Only", fallback=5))
     if s.shapes.title is not None:
-        s.shapes.title.text = title
-        s.shapes.title.text_frame.paragraphs[0].font.size = Pt(28)
+        t = s.shapes.title
+        t.text = title
+        t.text_frame.paragraphs[0].font.size = Pt(28)
+        if getattr(prs, "neutral", False):
+            t.left, t.top, t.width, t.height = Inches(0.4), Inches(0.25), prs.slide_width - Inches(0.8), Inches(0.9)
     return s
 
 
@@ -51,6 +55,8 @@ def _bullets(slide, lines: list[tuple[str, RGBColor | None]], top=1.5, size=14):
 
 
 def _table(slide, columns: list[str], rows: list[list], top=1.4):
+    columns = list(columns) or [""]
+    rows = [(list(r) + [None] * len(columns))[:len(columns)] for r in rows]  # one cell per column
     prs_w = slide.part.package.presentation_part.presentation.slide_width
     width = prs_w - Inches(1.2)
     height = Inches(0.3) * (len(rows) + 1)
@@ -78,6 +84,54 @@ def _fmt(v) -> str:
     return str(v)
 
 
+def _picture(slide, img: bytes, left=0, top=0):
+    """A picture, or None when the bytes are not an image (the slide then says so)."""
+    try:
+        return slide.shapes.add_picture(io.BytesIO(img), left, top)
+    except Exception:
+        _bullets(slide, [("(the picture could not be read)", None)], top=3.2)
+        return None
+
+
+def _place(slide, prs, imgs: list[bytes], top=Inches(1.3), bottom=Inches(0.5)):
+    """Pictures tiled on a slide (one fills it; several in a grid of equal cells), each scaled
+    to its cell without distortion and centred."""
+    n = len(imgs)
+    cols = 1 if n == 1 else 2 if n <= 4 else 3 if n <= 9 else 4
+    rows = -(-n // cols)
+    left, gap = Inches(0.4), Inches(0.1)
+    area_w, area_h = prs.slide_width - 2 * left, prs.slide_height - top - bottom
+    cw, ch = (area_w - gap * (cols - 1)) / cols, (area_h - gap * (rows - 1)) / rows
+    for i, img in enumerate(imgs):
+        r, c = divmod(i, cols)
+        pic = _picture(slide, img)
+        if pic is None:
+            continue
+        ratio = min(cw / pic.width, ch / pic.height)
+        pic.width, pic.height = Emu(int(pic.width * ratio)), Emu(int(pic.height * ratio))
+        pic.left = int(left + c * (cw + gap) + (cw - pic.width) / 2)
+        pic.top = int(top + r * (ch + gap) + (ch - pic.height) / 2)
+
+
+def build_graphs(spec: dict, images: dict[str, bytes], template: Path | None) -> bytes:
+    """One slide per graph: the slide's title is the graph's title, its picture(s) fill the
+    slide (a window with several panels, such as wafer maps per wafer, is tiled on its slide).
+    spec = {"slides": [{"title", "images": [file names], "caption"?}]}"""
+    prs = _prs(template)
+    for g in spec.get("slides", []):
+        s = _title_only(prs, g.get("title") or "Graph")
+        imgs = [images[n] for n in g.get("images", []) if n in images]
+        if imgs:
+            _place(s, prs, imgs, bottom=Inches(0.6) if g.get("caption") else Inches(0.3))
+        else:
+            _bullets(s, [("(no picture: the window had nothing to draw)", None)], top=3.2)
+        if g.get("caption"):
+            _bullets(s, [(g["caption"], None)], top=7.0, size=10)
+    out = io.BytesIO()
+    prs.save(out)
+    return out.getvalue()
+
+
 def build(spec: dict, images: dict[str, bytes], template: Path | None) -> bytes:
     prs = _prs(template)
     ctx = spec.get("context", {})
@@ -102,9 +156,9 @@ def build(spec: dict, images: dict[str, bytes], template: Path | None) -> bytes:
     for g in spec.get("graphs", []):
         s = _title_only(prs, g.get("title", "Graph"))
         img = images.get(g.get("image", ""))
-        if img:
+        pic = _picture(s, img, Inches(0.6), Inches(1.3)) if img else None
+        if pic is not None:
             prs_w, prs_h = prs.slide_width, prs.slide_height
-            pic = s.shapes.add_picture(io.BytesIO(img), Inches(0.6), Inches(1.3))
             max_w, max_h = prs_w - Inches(1.2), prs_h - Inches(1.8)
             ratio = min(max_w / pic.width, max_h / pic.height)
             pic.width, pic.height = Emu(int(pic.width * ratio)), Emu(int(pic.height * ratio))
@@ -118,7 +172,7 @@ def build(spec: dict, images: dict[str, bytes], template: Path | None) -> bytes:
             page = rows[start : start + 14]
             title = t.get("title", "Table") + (f" ({start // 14 + 1})" if len(rows) > 14 else "")
             s = _title_only(prs, title)
-            _table(s, t["columns"], page)
+            _table(s, t.get("columns") or [], page)
     # JEDEC compliance
     checks = spec.get("jedec", [])
     if checks:

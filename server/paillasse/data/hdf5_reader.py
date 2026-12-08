@@ -60,6 +60,42 @@ def _py(v):
     return v
 
 
+def float32_as_written(raw: np.ndarray) -> np.ndarray:
+    """float32 values as the decimals they were written from (0.1, not 0.100000001), as float64.
+
+    The same result as float(str(v)) (numpy's shortest round-trip decimal), vectorised: for each
+    value the fewest significant digits (1 to 9) whose decimal comes back to the same float32.
+    round(v·10^p)/10^p is exact only while 10^p is (|p| <= 22); a value that needs a larger power
+    before it is decided (beyond about 1e22 or below 1e-14 with many digits) takes the exact,
+    slow path."""
+    raw = np.asarray(raw, dtype=np.float32)
+    v = raw.astype("f8")
+    out = v.copy()
+    todo = np.nonzero(np.isfinite(v) & (v != 0))[0]
+    slow: list[np.ndarray] = []
+    if todo.size:
+        e = np.floor(np.log10(np.abs(v[todo]))).astype(int)
+        for k in range(1, 10):
+            if not todo.size:
+                break
+            p = k - 1 - e
+            far = np.abs(p) > 22
+            if far.any():
+                slow.append(todo[far])
+                todo, e, p = todo[~far], e[~far], p[~far]
+            x = v[todo]
+            sc = 10.0 ** np.abs(p)
+            r = np.where(p >= 0, np.round(x * sc) / sc, np.round(x / sc) * sc)
+            hit = r.astype(np.float32) == raw[todo]
+            out[todo[hit]] = r[hit]
+            todo, e = todo[~hit], e[~hit]
+        slow.append(todo)
+    rest = np.concatenate(slow) if slow else np.zeros(0, int)
+    if rest.size:
+        out[rest] = raw[rest].astype(str).astype("f8")
+    return out
+
+
 def file_hash(path: Path, _cache: dict = {}) -> str:
     st = path.stat()
     key = (str(path), st.st_size, st.st_mtime_ns)
@@ -88,8 +124,10 @@ class Curve:
 
 
 class Hdf5Reader:
-    def __init__(self, root: Path, mapping: dict, aliases: dict | None = None):
+    def __init__(self, root: Path, mapping: dict, aliases: dict | None = None, prefix: str = ""):
+        """prefix names the source in file paths ("examples/T28LP/...") when there are several."""
         self.root = Path(root)
+        self.prefix = prefix
         self.mapping = mapping
         al = aliases or DEFAULT_ALIASES
         self.alias = {a: canon for canon, lst in al.items() for a in lst}
@@ -98,14 +136,30 @@ class Hdf5Reader:
         return self.alias.get(name, name)
 
     # ------------------------------------------------------------ catalogue scan
+    def rel(self, path: Path) -> str:
+        r = path.relative_to(self.root).as_posix()
+        return f"{self.prefix}/{r}" if self.prefix else r
+
+    def path(self, rel: str) -> Path:
+        if self.prefix:
+            if not rel.startswith(self.prefix + "/"):
+                raise KeyError(rel)
+            rel = rel[len(self.prefix) + 1:]
+        p = (self.root / rel).resolve()
+        if self.root.resolve() not in p.parents:
+            raise KeyError(rel)
+        return p
+
     def file_info(self, path: Path) -> dict | None:
-        rel = path.relative_to(self.root).as_posix()
+        rel = self.rel(path)
+        local = path.relative_to(self.root).as_posix()
         with h5py.File(path, "r") as f:
             info = {k: _py(f.attrs[k]) for k in self.mapping["root_attrs"] if k in f.attrs}
+            part = str(_py(f.attrs["part"])) if "part" in f.attrs else ""
             for pat, attrs in self.mapping.get("files", {}).items():
                 if pat.startswith("_"):
                     continue
-                if fnmatch.fnmatch(rel, pat):
+                if fnmatch.fnmatch(local, pat):
                     for k, v in attrs.items():
                         info.setdefault(k, v)
             info.setdefault("technology", "Own files")
@@ -128,7 +182,8 @@ class Hdf5Reader:
 
                 wg.visititems(visit)
                 wafers[str(wnum)] = {"group": wname, "comment": _py(wg.attrs.get("comment", "")), "meas": counts}
-        info.update(path=rel, wafers=wafers)
+        info.update(path=rel, wafers=wafers, part=part,
+                    size=path.stat().st_size)
         return info
 
     def meas_name(self, m: str) -> str:
@@ -140,12 +195,12 @@ class Hdf5Reader:
             try:
                 out.append(self.file_info(p))
             except Exception as e:  # unreadable file: reported, not fatal
-                out.append({"path": p.relative_to(self.root).as_posix(), "error": str(e)})
+                out.append({"path": self.rel(p), "error": str(e)})
         return out
 
     # ------------------------------------------------------------ reading curves
     def read(self, rel: str, wafers: list[str] | None, base_attrs: dict) -> list[Curve]:
-        path = self.root / rel
+        path = self.path(rel)
         curves: list[Curve] = []
         dev_attr = self.mapping.get("device_attr", "meas")
         fhash = file_hash(path)
@@ -190,7 +245,9 @@ class Hdf5Reader:
             if isinstance(ds, h5py.Dataset) and ds.ndim == 1:
                 name = self.canon(k)
                 unit = _py(ds.attrs.get("unit", ""))
-                data = np.asarray(ds[()], dtype="f8")
+                raw = np.asarray(ds[()])
+                # float32 values are read as the decimal they were written from (0.1, not 0.100000001)
+                data = float32_as_written(raw) if raw.dtype == np.float32 else raw.astype("f8")
                 cu = CANONICAL_UNITS.get(name)
                 if cu and unit != cu and (unit, cu) in UNIT_SCALE:
                     attrs.setdefault("converted_units", "")
@@ -204,7 +261,7 @@ class Hdf5Reader:
             if len(names) < 2:
                 raise MappingError(f"{rel} {gpath}: no mapping for measurement '{meas}' and fewer than 2 datasets")
             mt = {"x": names[0], "y": names[1:]}
-        for key in [mt["x"]] + list(mt["y"]):
+        for key in [mt["x"], mt["y"][0]]:  # the other Y datasets (Ig next to Id) are optional
             if key not in arrays:
                 raise MappingError(f"{rel} {gpath}: missing dataset '{key}' for measurement '{meas}'")
         sec = mt.get("secondary")

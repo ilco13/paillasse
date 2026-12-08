@@ -39,13 +39,16 @@ def main() -> int:
                 s.bind(("127.0.0.1", port + 1)); break
             except OSError:
                 port = free_port()
+    backend = free_port()
+    while backend in (port, port + 1):  # the backend must not take bob's proxy port
+        backend = free_port()
     cmd = [sys.executable, str(ROOT / "start-paillasse.py"), "start", "--data-root", str(root), "--user", "alice", "--user", "bob",
-           "--no-browser", "--port", str(port), "--backend-port", str(free_port())]
+           "--no-browser", "--port", str(port), "--backend-port", str(backend)]
     srv = subprocess.Popen(cmd, cwd=ROOT)
     url = f"https://localhost:{port}/"
     try:
         ctx = ssl.create_default_context(); ctx.check_hostname = False; ctx.verify_mode = ssl.CERT_NONE
-        for _ in range(300):  # first start generates the mock data
+        for _ in range(300):
             try:
                 urllib.request.urlopen(url, context=ctx, timeout=2); break
             except Exception:
@@ -53,7 +56,9 @@ def main() -> int:
                     raise SystemExit("server exited")
                 time.sleep(1)
         node = shutil.which("node") or "node"
-        return subprocess.call([node, str(ROOT / "e2e" / "scenario.js"), url, a.out], cwd=ROOT)
+        # the scenario reads the exported PowerPoint files with this Python (python-pptx)
+        env = {**os.environ, "PAILLASSE_PYTHON": sys.executable}
+        return subprocess.call([node, str(ROOT / "e2e" / "scenario.js"), url, a.out], cwd=ROOT, env=env)
     finally:
         srv.terminate()
         try:

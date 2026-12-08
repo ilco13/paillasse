@@ -1,5 +1,6 @@
 // Entry point: session → desktop → workspace. Wires the store, sync, views and status bar.
 
+import {loadPrefs, onPrefs} from "./prefs.ts"
 import "dockview/dist/styles/dockview.css"
 import "./style.css"
 import {api, ApiError, jobs, Sync} from "./api.ts"
@@ -7,7 +8,7 @@ import {addMetas, data, ensureArrays, resetData, selection, visibleIds} from "./
 import {emptyDoc, registry, store} from "./store.ts"
 import {recordLog, recorder} from "./workflows/engine.ts"
 import {ConsoleView} from "./ui/workflows.ts"
-import {addFixedPanels, app, emit, initDesktop, restoreLayout, setTheme, syncPanels} from "./ui/app.ts"
+import {addFixedPanels, app, emit, initDesktop, mdi, restoreLayout, setMdi, setTheme, syncPanels} from "./ui/app.ts"
 import {buildMenubar, buildStatusbar, buildTitleTools, installShortcuts, registerUiCommands} from "./ui/commands.ts"
 import {confirmDialog, h, notifyListeners, reportClientError, toast} from "./ui/dom.ts"
 import {ExtractionView, loadRecipes} from "./ui/extraction.ts"
@@ -72,7 +73,7 @@ async function openWorkspace(owner: string, name: string, readonly: boolean, ses
   resetData()
   addMetas(r.curves)
   const st = r.state ?? {}
-  store.restore({doc: st.doc ?? emptyDoc(), undo: st.undo ?? [], redo: st.redo ?? []})
+  store.restore(st)
   app.sync!.readonly = r.readonly
   app.sync!.restore(r.last_seq)
   app.sync!.flush()
@@ -110,7 +111,14 @@ async function boot() {
   const s = await api("session")
   app.user = s.user; app.admin = s.admin; app.version = s.version
   store.user = s.user
-  setTheme(localStorage.getItem("paillasse:theme") === "dark")
+  setTheme(localStorage.getItem("paillasse:theme") === "dark") // first paint; the preferences decide below
+  onPrefs((p, before) => {
+    if ((p.theme === "dark") !== app.dark) setTheme(p.theme === "dark")
+    if (p.mdi !== mdi.on && app.dv) setMdi(p.mdi)
+    else mdi.on = p.mdi
+    if (JSON.stringify(p) !== JSON.stringify(before)) for (const v of app.views.values()) v.update()
+  })
+  await loadPrefs(() => api("preferences"))
   document.title = `Paillasse — ${s.user}`
   await loadRecipes()
 
@@ -118,6 +126,7 @@ async function boot() {
     session: () => data.session || null,
     key: () => app.ws ? `${app.ws.owner}/${app.ws.name}` : null,
     state: () => ({...store.snapshot(), layout: app.layout}),
+    history: {delta: () => store.history(), saved: (d, ok) => store.historySaved(d, ok), unsaved: () => store.historyUnsaved()},
     reopen: async () => { if (app.ws) await openWorkspace(app.ws.owner, app.ws.name, app.ws.readonly, app.ws.session) },
     onState: (state, pending, msg) => { app.syncState = {state, pending, msg: msg ?? ""}; renderStatus() },
   })
@@ -182,5 +191,10 @@ function renderStatus() { (globalThis as any).__renderStatus?.() }
 
 boot().catch(e => {
   reportClientError(String(e?.stack ?? e))
-  document.getElementById("desktop")!.innerHTML = `<div class="pane" style="padding:2em"><h2>Paillasse could not start</h2><pre>${String(e?.message ?? e)}</pre></div>`
+  const pre = document.createElement("pre")
+  pre.textContent = String(e?.message ?? e) // text, never markup: the message may quote server data
+  const box = document.createElement("div")
+  box.className = "pane"; box.style.padding = "2em"
+  box.append(Object.assign(document.createElement("h2"), {textContent: "Paillasse could not start"}), pre)
+  document.getElementById("desktop")!.replaceChildren(box)
 })

@@ -137,6 +137,12 @@ function eqv(a: unknown, b: string | number): boolean {
 
 export const WORD_FIELDS = ["meas", "device", "test_plan", "lot", "type", "release"]
 
+/** Equality, where a curve's tags (a comma-separated list) match any one of them. */
+function eqf(field: string, a: any, v: string | number): boolean {
+  if (field.toLowerCase() === "tag" && typeof a === "string" && a.includes(",")) return a.split(",").some(t => eqv(t, v))
+  return eqv(a, v)
+}
+
 export function matches(f: Filter, get: AttrGet): boolean {
   switch (f.k) {
     case "all": return true
@@ -147,15 +153,15 @@ export function matches(f: Filter, get: AttrGet): boolean {
       const w = f.v.toLowerCase()
       return WORD_FIELDS.some(k => { const v = get(k); return v !== undefined && String(v).toLowerCase().includes(w) })
     }
-    case "in": return f.values.some(v => eqv(get(f.field), v))
+    case "in": return f.values.some(v => eqf(f.field, get(f.field), v))
     case "range": {
       const v = Number(get(f.field))
       return Number.isFinite(v) && v >= f.lo - 1e-12 && v <= f.hi + 1e-12
     }
     case "cmp": {
       const a = get(f.field)
-      if (f.op === "=") return eqv(a, f.value)
-      if (f.op === "!=") return !eqv(a, f.value)
+      if (f.op === "=") return eqf(f.field, a, f.value)
+      if (f.op === "!=") return !eqf(f.field, a, f.value)
       const x = Number(a), y = Number(f.value)
       if (!Number.isFinite(x) || !Number.isFinite(y)) return false
       return f.op === "<" ? x < y : f.op === "<=" ? x <= y : f.op === ">" ? x > y : x >= y

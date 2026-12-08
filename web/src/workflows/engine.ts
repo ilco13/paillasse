@@ -5,7 +5,7 @@
 
 import {api} from "../api.ts"
 import {attr, attrOverrides, data, fieldsFor, filterIds, visibleIds} from "../data.ts"
-import {defineCommand, newId, registry, store, type GraphWin, type Win, type WorkflowRun} from "../store.ts"
+import {newId, registry, store, type GraphWin, type Win, type WorkflowRun} from "../store.ts"
 import {app} from "../ui/app.ts"
 import {newDatabaseWin} from "../ui/database.ts"
 import {newExtractionWin, recipeCurves, RECIPES} from "../ui/extraction.ts"
@@ -13,8 +13,11 @@ import {newGraphWin} from "../ui/graphview.ts"
 import {newDegradationWin, newLifeWin} from "../ui/reliability.ts"
 import {newTddbWin} from "../ui/tddb.ts"
 
-export interface WfInput { name: string; kind: "load"; label?: string; needs?: {test_plan?: string; meas?: string[]; fields?: string[]}; example?: any }
-export interface WfParam { name: string; type: "number" | "text" | "boolean" | "choice"; label?: string; unit?: string; default?: any; choices?: any[] }
+export interface WfInput { name: string; kind: "load"; label?: string; needs?: {test_plan?: string; meas?: string[]; fields?: string[]}; example?: any; from_param?: string }
+export interface WfColumn { name: string; type: "number" | "text" | "boolean" | "choice" | "files"; label?: string; unit?: string; default?: any; choices?: any[] }
+/** A parameter of the configuration window: files are HDF5 paths picked from the data folders,
+ * a table has rows of values (one per column). */
+export interface WfParam { name: string; type: "number" | "text" | "boolean" | "choice" | "files" | "table"; label?: string; unit?: string; help?: string; default?: any; choices?: any[]; columns?: WfColumn[] }
 export interface WfStep { id: string; label?: string; cmd?: string; args?: any; script?: string; enabled?: boolean }
 export interface WfAdapt { kind: "field_alias" | "skip_if_empty" | "param_from_data"; field?: string; alternatives?: string[]; step?: string; param?: string; expr?: string; note?: string }
 export interface Workflow {
@@ -84,8 +87,64 @@ export function renameField(v: any, from: string, to: string): any {
   return go(v)
 }
 
+/** The value of a parameter or table column that gives none. */
+export function emptyValue(p: WfParam | WfColumn): any {
+  if ("default" in p && p.default !== undefined) return structuredClone(p.default)
+  return p.type === "number" ? 0 : p.type === "boolean" ? false : p.type === "choice" ? p.choices?.[0] : p.type === "files" || p.type === "table" ? [] : ""
+}
+
 export function defaults(wf: Workflow): Record<string, any> {
-  return Object.fromEntries(wf.params.map(p => [p.name, "default" in p ? p.default : (p.type === "number" ? 0 : p.type === "boolean" ? false : p.type === "choice" ? p.choices?.[0] : "")]))
+  return Object.fromEntries(wf.params.map(p => [p.name, p.type === "table" ? (p.default ?? []).map((r: any) => newRow(p, r)) : emptyValue(p)]))
+}
+
+/** A table row with every column (the given values, then the columns' defaults). */
+export function newRow(p: WfParam, from: Record<string, any> = {}): Record<string, any> {
+  return Object.fromEntries((p.columns ?? []).map(c => [c.name, c.name in from ? structuredClone(from[c.name]) : emptyValue(c)]))
+}
+
+/** The configuration the workflow asks for: parameters, merged over the defaults (names it no
+ * longer has are dropped, table rows get the columns they lack). */
+export function configure(wf: Workflow, given: Record<string, any> = {}): Record<string, any> {
+  const out = defaults(wf)
+  for (const p of wf.params) {
+    if (!(p.name in given)) continue
+    const v = given[p.name]
+    out[p.name] = p.type === "table" ? (Array.isArray(v) ? v.filter(r => r && typeof r === "object").map(r => newRow(p, r)) : out[p.name])
+      : p.type === "files" ? (Array.isArray(v) ? v.filter(x => typeof x === "string") : out[p.name]) : v
+  }
+  return out
+}
+
+/** The HDF5 files a parameter names: a files parameter, or every files cell of a table. */
+export function paramFiles(wf: Workflow, params: Record<string, any>, name: string): string[] {
+  const p = wf.params.find(x => x.name === name)
+  if (!p) return []
+  const v = params[name]
+  const out: string[] = []
+  if (p.type === "files") out.push(...(v ?? []))
+  if (p.type === "table") for (const r of v ?? []) for (const c of p.columns ?? []) if (c.type === "files") out.push(...(r[c.name] ?? []))
+  return [...new Set(out)]
+}
+
+/** The files of the data loaded in the workspace (their paths, as Load data › Files lists them). */
+export function loadedFiles(): Set<string> {
+  return new Set(visibleIds().map(id => String(attr(id, "source_file") ?? "")).filter(Boolean))
+}
+
+/** Inputs that take their files from a parameter are bound to them: the files not loaded yet
+ * are loaded first, and an input with no file chosen is an error. */
+export function effectiveBindings(wf: Workflow, params: Record<string, any>, bindings: Record<string, Binding>): {bindings: Record<string, Binding>; notes: Record<string, string>; errors: string[]} {
+  const out = {...bindings}, notes: Record<string, string> = {}, errors: string[] = []
+  const loaded = loadedFiles()
+  for (const inp of wf.inputs) {
+    if (!inp.from_param) continue
+    const files = paramFiles(wf, params, inp.from_param)
+    const missing = files.filter(f => !loaded.has(f))
+    if (!files.length) { errors.push(`input ${inp.name}: no file chosen in the configuration (${inp.from_param})`); out[inp.name] = {kind: "loaded"}; continue }
+    out[inp.name] = missing.length ? {kind: "query", query: {files: missing}} : {kind: "loaded"}
+    notes[inp.name] = `${files.length} file(s) chosen in the configuration${missing.length ? `, ${missing.length} to load` : ", all loaded"}`
+  }
+  return {bindings: out, notes, errors}
 }
 
 /** min(field), max(field), median(field), mean(field), optionally followed by * / + - a number. */
@@ -114,15 +173,19 @@ function stepCurves(cmd: string, args: any, ids: string[]): string[] | null {
 
 /** The plan of a run: what each step will do with these bindings and parameters, the
  * adaptations, and the errors that block the run. Changes nothing. */
-export function plan(wf: Workflow, params: Record<string, any>, bindings: Record<string, Binding>): Plan {
+export function plan(wf: Workflow, params: Record<string, any>, bindings0: Record<string, Binding>): Plan {
   const ids = visibleIds()
-  const rows: PlanRow[] = [], adaptations: string[] = [], errors: string[] = []
+  const rows: PlanRow[] = [], adaptations: string[] = []
+  const eff = effectiveBindings(wf, params, bindings0)
+  const bindings = eff.bindings, errors = [...eff.errors]
   const p = {...params}
   const fields = new Set(fieldsFor(ids).map(f => f.name))
   for (const inp of wf.inputs) {
     const b = bindings[inp.name]
     if (!b) { errors.push(`input ${inp.name} is not bound`); continue }
-    if (b.kind === "query") rows.push({step: inp.name, label: inp.label ?? inp.name, what: "load data", status: "load", note: queryLabel(b.query)})
+    if (inp.from_param && !eff.notes[inp.name]) rows.push({step: inp.name, label: inp.label ?? inp.name, what: "use the files of the configuration", status: "error", note: "no file chosen"})
+    else if (inp.from_param) rows.push({step: inp.name, label: inp.label ?? inp.name, what: b.kind === "query" ? "load data" : "use the loaded data", status: b.kind === "query" ? "load" : "ok", note: `${eff.notes[inp.name]}${b.kind === "query" ? `: ${queryLabel(b.query)}` : ""}`})
+    else if (b.kind === "query") rows.push({step: inp.name, label: inp.label ?? inp.name, what: "load data", status: "load", note: queryLabel(b.query)})
     else {
       const need = inp.needs ?? {}
       const missing = (need.meas ?? []).filter(m => !ids.some(id => attr(id, "meas") === m))
@@ -184,6 +247,7 @@ function describe(cmd: string, a: any): string {
 
 export function queryLabel(q: any): string {
   if (!q) return ""
+  if (q.files) return `${q.files.length} file(s): ${q.files.map((p: string) => p.slice(p.lastIndexOf("/") + 1)).join(", ")}`
   const lots = [...new Set((q.wafers ?? []).map((w: any) => w.lot))]
   return `${q.technology}/${q.maskset} ${lots.join(",")} · ${(q.test_plans ?? []).map((t: any) => t.name).join(", ")}`
 }
@@ -204,7 +268,7 @@ export async function runScript(code: string, params: Record<string, any> = {}, 
   const r = await api(`ws/${data.session}/script`, {code, params, ids, attrs: attrOverrides(ids), excluded_points: store.doc.excludedPoints}, {job: "script"})
   const applied: string[] = []
   if (apply) for (const c of r.commands ?? []) {
-    if (!["db.set", "curves.exclude", "window.new"].includes(c.cmd)) { applied.push(`refused ${c.cmd}`); continue }
+    if (!["db.set", "curves.exclude", "curves.tag", "curves.untag", "window.new"].includes(c.cmd)) { applied.push(`refused ${c.cmd}`); continue }
     store.exec(c.cmd, c.args)
     applied.push(c.cmd)
   }
@@ -214,6 +278,9 @@ export async function runScript(code: string, params: Record<string, any> = {}, 
 export async function run(wf: Workflow, ref: WfRef, params: Record<string, any>, bindings: Record<string, Binding>,
   load: (q: any) => Promise<void>, progress: (i: number, row: PlanRow, status: string) => void): Promise<RunReport> {
   const log: string[] = [], tables: RunReport["tables"] = [], outputs: string[] = [], results: Record<string, any> = {}
+  const eff = effectiveBindings(wf, params, bindings)
+  if (eff.errors.length) throw new Error(eff.errors.join("; "))
+  bindings = eff.bindings
   for (const inp of wf.inputs) {
     const b = bindings[inp.name]
     if (b?.kind === "query") { log.push(`load ${queryLabel(b.query)}`); await load(b.query) }
@@ -267,8 +334,6 @@ export async function run(wf: Workflow, ref: WfRef, params: Record<string, any>,
   return {run: runRec, tables, outputs, log, results}
 }
 
-defineCommand({name: "workflow.record_run", label: "Record a workflow run", undoable: false,
-  apply: (d, a: {run: WorkflowRun}) => { d.runs = [...(d.runs ?? []), a.run].slice(-200) }})
 
 // ------------------------------------------------------------------ Record
 

@@ -16,6 +16,10 @@ RULES = {
     "outlier": {"label": "Statistical outlier in its group", "params": {"z": 5.0}},
 }
 
+# smallest spread of log10|y| in a group (decades): identical or quantised values do not make
+# every tiny difference a 5-sigma outlier
+MIN_SPREAD_DEC = 0.01
+
 # measurements where a jump to compliance is the expected result, not a defect
 STRESS_MEAS = {"I(t)", "V(t)", "I(V) ramp", "R(t)"}
 
@@ -24,6 +28,8 @@ def flags_for(curve: dict) -> list[dict]:
     a = curve["attrs"]
     x = np.asarray(curve["arrays"][curve["x"]], float)
     y = np.abs(np.asarray(curve["arrays"][curve["y"]], float))
+    ok = np.isfinite(x) & np.isfinite(y)  # missing points (NaN) are not defects of the sweep
+    x, y = x[ok], y[ok]
     out = []
     if y.size < 3 or a.get("meas") in STRESS_MEAS:
         return out
@@ -63,6 +69,7 @@ def clean(curves: list[dict]) -> dict[str, list[dict]]:
         sec = a.get("secondary")
         key = (a.get("meas"), a.get("type"), a.get("W"), a.get("L"), sec, a.get(sec) if sec else None)
         y = np.abs(np.asarray(c["arrays"][c["y"]], float))
+        y = y[np.isfinite(y)]
         if y.size and y[-1] > 0:
             groups[key].append((c["id"], float(np.log10(y[-1]))))
     zmax = RULES["outlier"]["params"]["z"]
@@ -71,7 +78,7 @@ def clean(curves: list[dict]) -> dict[str, list[dict]]:
             continue
         v = np.array([i[1] for i in items])
         med = np.median(v)
-        mad = np.median(np.abs(v - med)) * 1.4826 + 1e-12
+        mad = max(np.median(np.abs(v - med)) * 1.4826, MIN_SPREAD_DEC)
         for cid, val in items:
             z = (val - med) / mad
             if abs(z) > zmax:

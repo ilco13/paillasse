@@ -40,24 +40,99 @@ class LocalProxyIdentity:
 # ---------------------------------------------------------------- data provider
 
 class MockDataProvider:
-    """Mock catalogue from the HDF5 files in the local folder (mock files and the user's own)."""
+    """The HDF5 files the app reads: the example files that ship with it (read-only, source
+    "examples") and the data folder (source "data": files dropped there, and uploads)."""
 
     def __init__(self, cfg: Config):
         self.cfg = cfg
-        self.reader = Hdf5Reader(cfg.hdf5_dir, cfg.config_json("hdf5_mapping.json"), _aliases(cfg))
+        mapping, aliases = cfg.config_json("hdf5_mapping.json"), _aliases(cfg)
+        self.readers = {"data": Hdf5Reader(cfg.hdf5_dir, mapping, aliases, prefix="data")}
+        if cfg.examples_dir:
+            self.readers["examples"] = Hdf5Reader(cfg.examples_dir, mapping, aliases, prefix="examples")
         self._files: list[dict] = []
+        self.errors: list[dict] = []
         self._lock = threading.Lock()
         self.rescan()
 
     def rescan(self) -> None:
         with self._lock:
-            scanned = self.reader.scan()
-            self._files = [f for f in scanned if "error" not in f]
-            self.errors = [f for f in scanned if "error" in f]
+            files, errors = [], []
+            for source, reader in self.readers.items():
+                for f in reader.scan():
+                    f["source"] = source
+                    (errors if "error" in f else files).append(f)
+            self._files, self.errors = files, errors
+
+    def _reader(self, rel: str) -> Hdf5Reader:
+        r = self.readers.get(rel.split("/", 1)[0])
+        if not r:
+            raise KeyError(f"no such file: {rel}")
+        return r
+
+    def resolve(self, rel: str) -> Path | None:
+        """The file behind a source path (also the unprefixed paths of older workspaces)."""
+        try:
+            return self._reader(rel).path(rel)
+        except KeyError:
+            p = (self.cfg.hdf5_dir / rel).resolve()
+            return p if self.cfg.hdf5_dir.resolve() in p.parents else None
 
     def _sel(self, **kw):
         return [f for f in self._files if all(f.get(k) == v for k, v in kw.items())]
 
+    # -- files ------------------------------------------------------------------
+    def files(self) -> list[dict]:
+        """Every readable file, with what it holds, and the unreadable ones with the reason."""
+        out = []
+        for f in sorted(self._files, key=lambda f: f["path"]):
+            meas: dict = {}
+            for w in f["wafers"].values():
+                for m, n in w["meas"].items():
+                    meas[m] = meas.get(m, 0) + n
+            out.append({k: f.get(k) for k in ("path", "source", "technology", "maskset", "lot", "test_plan", "release", "part", "size")}
+                       | {"wafers": sorted(f["wafers"], key=_num), "comments": {w: i["comment"] for w, i in f["wafers"].items()},
+                          "meas": meas, "n_devices": sum(meas.values())})
+        return out + [{"path": e["path"], "error": e["error"]} for e in self.errors]
+
+    def load_files(self, paths: list[str], wafers: list[dict] | None = None) -> list:
+        """Curves of the chosen files (optionally only some wafers: [{lot, wafer}])."""
+        by_path = {f["path"]: f for f in self._files}
+        chosen = {(str(w["lot"]), str(w["wafer"])) for w in wafers} if wafers else None
+        curves = []
+        for rel in dict.fromkeys(paths):
+            f = by_path.get(rel)
+            if not f:
+                raise KeyError(f"no such file: {rel}")
+            ws = [w for w in f["wafers"] if chosen is None or (f["lot"], w) in chosen]
+            if ws:
+                curves.extend(self._reader(rel).read(rel, ws, _base(f)))
+        return curves
+
+    def upload(self, user: str, name: str, content: bytes) -> str:
+        """Add an HDF5 file to the data folder (uploads/<user>/), after checking it reads."""
+        import re
+        import uuid
+
+        stem = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(name).stem).strip("._") or "file"
+        dst_dir = self.cfg.hdf5_dir / "uploads" / user
+        dst_dir.mkdir(parents=True, exist_ok=True)
+        tmp = dst_dir / f".{uuid.uuid4().hex}.h5.part"  # not scanned until it is checked and renamed
+        tmp.write_bytes(content)
+        try:
+            info = self.readers["data"].file_info(tmp)
+            if not info or not any(w["meas"] for w in info["wafers"].values()):
+                raise ValueError("no wafer group with measurements (see config/hdf5_mapping.json)")
+        except Exception as e:
+            tmp.unlink(missing_ok=True)
+            raise ValueError(f"{name}: not a readable HDF5 measurement file: {e}") from None
+        dst, i = dst_dir / f"{stem}.h5", 2
+        while dst.exists():
+            dst, i = dst_dir / f"{stem}_{i}.h5", i + 1
+        tmp.replace(dst)
+        self.rescan()
+        return self.readers["data"].rel(dst)
+
+    # -- catalogue: technology, maskset, wafers, test plans -----------------------
     def technologies(self) -> list[dict]:
         out = {}
         for f in self._files:
@@ -97,42 +172,43 @@ class MockDataProvider:
             if not hits:
                 continue
             p = plans.setdefault(f["test_plan"], {})
-            r = p.setdefault(f["release"], {"release": f["release"], "wafers": [], "n_devices": 0, "meas": {}})
+            r = p.setdefault(f["release"], {"release": f["release"], "wafers": [], "n_devices": 0, "meas": {}, "files": 0})
+            r["files"] += 1
             for w in hits:
-                r["wafers"].append({"lot": f["lot"], "wafer": w})
+                if {"lot": f["lot"], "wafer": w} not in r["wafers"]:
+                    r["wafers"].append({"lot": f["lot"], "wafer": w})
                 for m, n in f["wafers"][w]["meas"].items():
                     r["meas"][m] = r["meas"].get(m, 0) + n
                     r["n_devices"] += n
         return [{"name": name, "releases": [rels[k] for k in sorted(rels)]} for name, rels in sorted(plans.items())]
 
     def load(self, technology: str, maskset: str, wafers: list[dict], test_plans: list[dict]) -> list:
+        """A set (lot, test plan, release) may be spread over several files (one per wafer,
+        stress condition...): every file of the chosen release is read for each wafer."""
         chosen = {(w["lot"], str(w["wafer"])) for w in wafers}
         curves = []
         for tp in test_plans:
             files = self._sel(technology=technology, maskset=maskset, test_plan=tp["name"])
             rels = tp.get("releases", "latest")
             if rels == "latest":
-                # latest release per wafer
-                best: dict = {}
+                latest: dict = {}  # (lot, wafer) -> its latest release
                 for f in files:
                     for w in f["wafers"]:
                         k = (f["lot"], w)
-                        if k in chosen and (k not in best or f["release"] > best[k]["release"]):
-                            best[k] = f
-                plan: dict = {}
-                for (lot, w), f in best.items():
-                    plan.setdefault(f["path"], (f, []))[1].append(w)
+                        if k in chosen and f["release"] > latest.get(k, ""):
+                            latest[k] = f["release"]
+                keep = lambda f, w: latest.get((f["lot"], w)) == f["release"]  # noqa: E731
             else:
-                plan = {}
-                for f in files:
-                    if f["release"] in rels:
-                        ws = [w for w in f["wafers"] if (f["lot"], w) in chosen]
-                        if ws:
-                            plan[f["path"]] = (f, ws)
-            for path, (f, ws) in sorted(plan.items()):
-                base = {k: f[k] for k in ("technology", "maskset", "lot", "test_plan", "release") if k in f}
-                curves.extend(self.reader.read(path, ws, base))
+                keep = lambda f, w: f["release"] in rels and (f["lot"], w) in chosen  # noqa: E731
+            for f in sorted(files, key=lambda f: f["path"]):
+                ws = [w for w in f["wafers"] if keep(f, w)]
+                if ws:
+                    curves.extend(self._reader(f["path"]).read(f["path"], ws, _base(f)))
         return curves
+
+
+def _base(f: dict) -> dict:
+    return {k: f[k] for k in ("technology", "maskset", "lot", "test_plan", "release") if k in f}
 
 
 def _num(s):

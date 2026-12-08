@@ -10,13 +10,9 @@ When Paillasse opens, the workspace list appears. Click **New workspace**, type 
 
 ## 2. Load data
 
-Open the [data selector](data-selector) with **File › Load data…** ([[Ctrl+O]]). Choose, from left to right:
+Open the [data selector](data-selector) with **File › Load data…** ([[Ctrl+O]]). In the **Files** tab, open **Examples › T28LP/M28A** and tick the `PARAM_MOS` files of the three lots (type `PARAM_MOS` in the filter, then tick the folder's box) and the `TDDB_CVS` files. The summary counts what you picked. Click **Load**.
 
-1. technology **T28LP**, maskset **M28A**;
-2. the lots **K2801**, **K2802**, **K2803** (all their wafers are ticked);
-3. the test plans **PARAM_MOS** (tick both releases r1 and r2) and **TDDB_CVS**.
-
-The counts are shown before anything loads. Click **Load**.
+You can also choose **By lot**: technology **T28LP**, maskset **M28A**, the lots **K2801**–**K2803**, then the test plans **PARAM_MOS** (both releases r1 and r2) and **TDDB_CVS**.
 
 [Load data…](cmd:data.selector)
 

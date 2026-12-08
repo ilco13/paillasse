@@ -37,9 +37,11 @@ def detect_all(curves: list[dict], jedec: dict, options: dict) -> list[dict]:
         row = {"id": c["id"], "lot": a.get("lot"), "wafer": a.get("wafer"), "device": a.get("device"),
                "V": float(a.get("V_stress", a.get("J_stress", 0.0))), "T": a.get("T"), "area": a.get("area_cm2"),
                "t": ev["x"], "failed": bool(ev["event"]), "criterion": ev.get("criterion"),
-               "criteria_fired": ev.get("criteria_fired"), "auto": {"t": ev["x"], "failed": bool(ev["event"])}}
+               "criteria_fired": ev.get("criteria_fired"), "status": ev.get("status"), "fuse_t": ev.get("fuse_x"),
+               "auto": {"t": ev["x"], "failed": bool(ev["event"]), "status": ev.get("status")}}
         if override:
-            row.update(t=override["t"], failed=override["failed"], manual=True)
+            row.update(t=override["t"], failed=override["failed"], manual=True,
+                       status=("jump" if override["failed"] else "censored"))
         row["mode"] = stress
         if stress == "CCS" and row["t"] is not None:
             row["Qbd"] = float(a.get("J_stress", 0.0)) * row["t"]  # C/cm²: charge to breakdown
@@ -60,7 +62,13 @@ def analyse(curves: list[dict], jedec: dict, options: dict) -> dict:
     mode = modes.pop() if modes else "CVS"
     if mode == "RAMP":
         opts["use_area"] = None  # VBD at a failure fraction, on the tested area
-    rows_ok = [r for r in rows if r["t"] and r["t"] > 0]
+    # initial failures (already broken at the first point) are not wear-out: JESD35/JESD92 report
+    # them separately and leave them out of the fit, unless the user asks to keep them
+    n_initial = sum(r.get("status") == "initial" for r in rows)
+    keep_initial = opts.get("initial") == "include"
+    for r in rows:
+        r["in_fit"] = bool(r["t"] and r["t"] > 0 and (keep_initial or r.get("status") != "initial"))
+    rows_ok = [r for r in rows if r["in_fit"]]
     if not rows_ok:
         return {"error": "no devices with a usable time", "rows": rows}
     lots = sorted({r["lot"] for r in rows_ok}) if opts["per_lot"] else ["all"]
@@ -109,7 +117,7 @@ def analyse(curves: list[dict], jedec: dict, options: dict) -> dict:
 
     # per-lot offsets: factor relative to the first lot, with CI
     ng = len(lots)
-    lot_rows = []
+    lot_rows, disagree = [], []
     use_v, area_ratio = float(opts["use_V"]), None
     areas = [r["area"] for r in rows_ok if r["area"]]
     a_test = float(np.median(areas)) if areas else 1.0
@@ -124,14 +132,24 @@ def analyse(curves: list[dict], jedec: dict, options: dict) -> dict:
         lo, hi, _ = ft.ci_log(rel, grad, level)
         lq, gq = ft.log_quantile(p_target, gi, use_v, area_ratio)
         qlo, qhi, _ = ft.ci_log(lq, gq, level)
+        lr_q = ft.lr_log_quantile(p_target, gi, use_v, area_ratio, level, (qlo, qhi))
+        if stats.intervals_disagree((qlo, qhi), lr_q):
+            disagree.append(g)
         eta_ref, geta = ft.log_quantile(1 - math.exp(-1), gi, vref)
         elo, ehi, _ = ft.ci_log(eta_ref, geta, level)
         m = d.group == gi
         lot_rows.append({"lot": g, "factor": math.exp(rel), "factor_ci": [math.exp(lo), math.exp(hi)],
                          "eta_at_Vref_s": math.exp(eta_ref), "eta_ci": [math.exp(elo), math.exp(ehi)],
                          "t_use_s": math.exp(lq), "t_use_ci": [math.exp(qlo), math.exp(qhi)],
+                         "t_use_ci_lr": [math.exp(lr_q[0]), math.exp(lr_q[1])] if lr_q else None,
                          "n": int(m.sum()), "n_fail": int(d.failed[m].sum())})
-    worst = min(lot_rows, key=lambda r: r["t_use_ci"][0])["lot"] if lot_rows else None
+    # the worst lot by the lower bound, the more cautious of the two intervals
+    worst = min(lot_rows, key=lambda r: min(r["t_use_ci"][0], (r["t_use_ci_lr"] or r["t_use_ci"])[0]))["lot"] if lot_rows else None
+    if disagree:
+        warnings.append(f"Wald and likelihood-ratio intervals on the lifetime at use disagree ({', '.join(map(str, disagree))}; "
+                        f"{n_fail} failures): use the likelihood-ratio interval.")
+    if ft.warning:
+        warnings.append(f"Fit: {ft.warning}.")
 
     acc_param = None
     if ft.accel:
@@ -174,7 +192,12 @@ def analyse(curves: list[dict], jedec: dict, options: dict) -> dict:
         "V_ref": vref, "voltages": voltages, "level": level, "n": int(d.t.size), "n_fail": n_fail,
         "use": {"V": use_v, "area_cm2": opts.get("use_area"), "ppm": opts["ppm"], "area_test_cm2": a_test},
         "plot": plot, "warnings": warnings,
+        "n_initial": n_initial, "initial": "included in the fit" if keep_initial else "left out of the fit",
+        "status_counts": {k: sum(r.get("status") == k for r in rows) for k in ("initial", "jump", "drop", "jump then drop", "censored")},
     }
+    if n_initial:
+        warnings.append(f"{n_initial} initial failure(s) (already broken at the first point): "
+                        + ("kept in the fit at their first time." if keep_initial else "left out of the fit and reported here."))
     from .jedec import tddb_checks
     result["checks"] = tddb_checks(result, jedec, opts)
     return result

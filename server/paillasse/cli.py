@@ -1,9 +1,11 @@
-"""Command line: start (default), generate, reset, check.
+"""Command line: start (default), reset.
 
     python start-paillasse.py                    pick a user, start server + proxy, open Chrome
     python start-paillasse.py --user alice --user bob   two users, two proxies (8443, 8444)
-    python -m paillasse.cli generate [--seed N]  regenerate the mock data and its true values
-    python -m paillasse.cli reset                restore mock data and empty the users' folders
+    python -m paillasse.cli reset                empty the users' folders (workspaces, results)
+
+The app reads HDF5 files only: the example files next to the program (examples/hdf5) and the
+data folder (paillasse-data/hdf5). It generates no data.
 """
 
 from __future__ import annotations
@@ -43,14 +45,6 @@ def pick_user(cfg: Config, given: list[str] | None) -> list[str]:
             if a in cfg.users:
                 return [a]
     return [cfg.users[0]]
-
-
-def ensure_mock_data(cfg: Config) -> None:
-    if not any(cfg.hdf5_dir.rglob("*.h5")):
-        from .mock.generator import generate
-
-        _print("first start: generating mock data (about 30 s)…")
-        generate(cfg.hdf5_dir)
 
 
 def find_chrome() -> str | None:
@@ -97,7 +91,8 @@ async def _serve(cfg: Config, users: list[str], use_https: bool, open_chrome: bo
     backend_port = int(cfg.server.get("backend_port", 8765))
     proxy_port = int(cfg.server.get("proxy_port", 8443))
     app = create_app(cfg, secret)
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=backend_port, log_level="warning", ws="websockets-sansio"))
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=backend_port, log_level="warning", ws="websockets-sansio",
+                                           timeout_keep_alive=30))
     app.state.request_quit = lambda: setattr(server, "should_exit", True)
 
     ctx, spki = None, None
@@ -143,7 +138,6 @@ async def _serve(cfg: Config, users: list[str], use_https: bool, open_chrome: bo
 
 def cmd_start(a) -> None:
     cfg = load_config(a.data_root)
-    ensure_mock_data(cfg)
     users = pick_user(cfg, a.user)
     if a.port:
         cfg.server["proxy_port"] = a.port
@@ -153,18 +147,10 @@ def cmd_start(a) -> None:
     asyncio.run(_serve(cfg, users, https, not a.no_browser))
 
 
-def cmd_generate(a) -> None:
-    from .mock.generator import SEED, generate
-
-    cfg = load_config(a.data_root)
-    p = generate(cfg.hdf5_dir, a.seed or SEED)
-    _print(f"mock data written to {cfg.hdf5_dir}; true values in {p}")
-
-
 def cmd_reset(a) -> None:
     cfg = load_config(a.data_root)
     if not a.yes:
-        ans = input(f"Restore the mock data and EMPTY every user folder under {cfg.users_dir}? [y/N] ")
+        ans = input(f"EMPTY every user folder under {cfg.users_dir} (workspaces, shared results)? [y/N] ")
         if ans.strip().lower() != "y":
             return
     for p in cfg.users_dir.iterdir():
@@ -174,7 +160,6 @@ def cmd_reset(a) -> None:
         p.unlink(missing_ok=True)
     shutil.rmtree(cfg.cache_dir, ignore_errors=True)
     cfg.cache_dir.mkdir()
-    cmd_generate(a)
     load_config(a.data_root)
     _print("reset done")
 
@@ -190,15 +175,12 @@ def main(argv: list[str] | None = None) -> None:
         sp.add_argument("--no-browser", action="store_true")
         sp.add_argument("--port", type=int, help="proxy port (default 8443)")
         sp.add_argument("--backend-port", type=int)
-    g = sub.add_parser("generate", help="regenerate the mock data from a seed")
-    g.add_argument("--seed", type=int)
-    r = sub.add_parser("reset", help="restore the mock data and empty the users' folders")
+    r = sub.add_parser("reset", help="empty the users' folders (workspaces, shared results)")
     r.add_argument("--yes", action="store_true")
-    r.add_argument("--seed", type=int)
-    for sp in (s, g, r):  # also accepted after the command: `paillasse reset --data-root D`
+    for sp in (s, r):  # also accepted after the command: `paillasse reset --data-root D`
         sp.add_argument("--data-root", type=Path, default=argparse.SUPPRESS)
     a = p.parse_args(argv)
-    {"generate": cmd_generate, "reset": cmd_reset}.get(a.cmd, cmd_start)(a)
+    {"reset": cmd_reset}.get(a.cmd, cmd_start)(a)
 
 
 if __name__ == "__main__":

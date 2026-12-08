@@ -1,6 +1,12 @@
 // Everything is a command (REQ-CMD-001..006): every user action has a named, typed,
 // serialisable command. The UI, undo/redo, the sync log and the tests all go through it.
-// Undo/redo: 30 steps back, 30 forward. Layout and view changes are never undo steps.
+// Undo/redo: every document command is one undo step, with no limit on the number of steps.
+// A step keeps what the command changed (history.ts), never a copy of the document. Layout and
+// view changes are never undo steps. Every command that changes the document must be a
+// document command (`apply`): web/tests/undo.test.ts checks each one undoes and redoes exactly.
+
+import {apply, isStep, step, type Step} from "./history.ts"
+import {draft, finishWithPatch} from "./draft.ts"
 
 export type GraphType = "xy" | "box" | "cdf" | "wafer"
 
@@ -22,11 +28,11 @@ export interface GraphWin {
 }
 export interface ExtractionWin {
   id: string; kind: "extraction"; title: string; recipe: string; selection: string; groupBy: string
-  show: {box: boolean; cdf: boolean}; params: Record<string, number>
+  show: {box: boolean; cdf: boolean}; params: Record<string, any>
 }
 export interface TddbWin {
   id: string; kind: "tddb"; title: string; selection: string
-  options: {accel: string; per_lot: boolean; use_V: number; use_area: number; ppm: number; level: number}
+  options: {accel: string; per_lot: boolean; use_V: number; use_area: number; ppm: number; level: number; initial?: string}
   overrides: Record<string, {t: number; failed: boolean}>
 }
 /** EM, degradation (HCI/BTI) and NVM analysis windows share one shape: options per mechanism. */
@@ -93,16 +99,21 @@ export interface CmdCtx { user: string; now: string }
 
 export const registry = new Map<string, CmdDef>()
 
-export function defineCommand(c: CmdDef) { registry.set(c.name, c) }
+export function defineCommand(c: CmdDef) {
+  if (c.apply && c.run) throw new Error(`command ${c.name}: apply (document) or run (action), not both`)
+  if (c.apply && !c.undoable) throw new Error(`command ${c.name}: every document command must be undoable`)
+  registry.set(c.name, c)
+}
 
-const MAX_UNDO = 30
-
-export interface Hist { doc: Doc; label: string }
+/** The changed part of the history the workspace has not stored yet. */
+export interface HistoryDelta { from: number; steps: Step[]; n: number; pos: number }
 
 export class Store {
   doc: Doc = emptyDoc()
-  undoStack: Hist[] = []
-  redoStack: Hist[] = []
+  /** steps[0..pos) are done (undoable), steps[pos..) were undone (redoable) */
+  steps: Step[] = []
+  pos = 0
+  private dirtyFrom = 0 // steps from here on have not been sent to the workspace
   user = ""
   readonly = false
   listeners = new Set<(why: string) => void>()
@@ -124,49 +135,111 @@ export class Store {
   dispatch(name: string, args: any = {}) {
     const def = registry.get(name)
     if (!def?.apply) throw new Error(`not a document command: ${name}`)
-    if (this.readonly && def.undoable) throw new Error("workspace opened read-only")
-    const draft = structuredClone(this.doc)
-    def.apply(draft, args, {user: this.user, now: new Date().toISOString()})
-    if (def.undoable) {
-      this.undoStack.push({doc: this.doc, label: def.label})
-      if (this.undoStack.length > MAX_UNDO) this.undoStack.shift()
-      this.redoStack = []
+    if (this.readonly) throw new Error("workspace opened read-only")
+    // a copy-on-write draft: only what the command reaches is copied (draft.ts), so the new
+    // document shares every untouched part with the old one and the diff skips them
+    const d = draft(this.doc)
+    def.apply(d, args, {user: this.user, now: new Date().toISOString()})
+    const r = finishWithPatch(d)
+    if (r.fwd.length) {
+      this.cut(this.pos)
+      // the patches are copied: the history never shares objects with a document
+      this.steps.push({label: def.label, fwd: structuredClone(r.fwd), back: structuredClone(r.back)}); this.pos++
+      // freeze walks from the root through what is not frozen yet: the new containers and the
+      // values written, never the parts shared with the previous document
+      this.doc = freeze(r.doc)
     }
-    this.doc = draft
     this.log({name, args, at: new Date().toISOString(), user: this.user})
     this.notify(name)
   }
 
+  get canUndo() { return this.pos > 0 }
+  get canRedo() { return this.pos < this.steps.length }
+  get undoLabel() { return this.canUndo ? this.steps[this.pos - 1].label : "" }
+  get redoLabel() { return this.canRedo ? this.steps[this.pos].label : "" }
+
   undo() {
-    const h = this.undoStack.pop()
-    if (!h) return
-    this.redoStack.push({doc: this.doc, label: h.label})
-    if (this.redoStack.length > MAX_UNDO) this.redoStack.shift()
-    this.doc = h.doc
+    if (!this.canUndo || this.readonly) return
+    const h = this.steps[this.pos - 1]
+    this.doc = freeze(apply(this.doc, h.back))
+    this.pos--
+    this.markPos()
     this.log({name: "edit.undo", args: {label: h.label}, at: new Date().toISOString(), user: this.user})
     this.notify("edit.undo")
   }
 
   redo() {
-    const h = this.redoStack.pop()
-    if (!h) return
-    this.undoStack.push({doc: this.doc, label: h.label})
-    this.doc = h.doc
+    if (!this.canRedo || this.readonly) return
+    const h = this.steps[this.pos]
+    this.doc = freeze(apply(this.doc, h.fwd))
+    this.pos++
+    this.markPos()
     this.log({name: "edit.redo", args: {label: h.label}, at: new Date().toISOString(), user: this.user})
     this.notify("edit.redo")
   }
 
-  snapshot() {
-    return {doc: this.doc, undo: this.undoStack, redo: this.redoStack}
+  /** Drop the redoable steps from i on (a new command after undos). */
+  private cut(i: number) {
+    if (i < this.steps.length) { this.steps.length = i; this.dirtyFrom = Math.min(this.dirtyFrom, i) }
   }
+  private posChanged = false
+  private markPos() { this.posChanged = true }
 
-  restore(s: {doc?: Doc; undo?: Hist[]; redo?: Hist[]}) {
-    this.doc = s.doc ? {...emptyDoc(), ...s.doc} : emptyDoc()
-    this.doc.db = {...emptyDb(), ...(this.doc.db ?? {})}
-    this.undoStack = s.undo ?? []
-    this.redoStack = s.redo ?? []
+  /** What to save: the document, and the part of the history not sent yet (null: none). Syncs
+   * go over one ordered connection: what was sent is stored unless the connection drops or the
+   * workspace refuses it, and then everything is sent again (historyUnsaved). */
+  snapshot() { return {doc: this.doc} }
+  history(): HistoryDelta | null {
+    if (this.dirtyFrom >= this.steps.length && !this.posChanged) return null
+    const from = Math.min(this.dirtyFrom, this.steps.length)
+    this.dirtyFrom = this.steps.length
+    this.posChanged = false
+    return {from, steps: this.steps.slice(from), n: this.steps.length, pos: this.pos}
+  }
+  /** The workspace answered a sync that carried history: refused means send it all again. */
+  historySaved(_d: HistoryDelta, stored: boolean) { if (!stored) this.historyUnsaved() }
+  /** The workspace may not have what it was sent (connection lost, server restart, refusal). */
+  historyUnsaved() { this.dirtyFrom = 0; this.posChanged = true }
+
+  /** Open a workspace's state. Older workspaces kept whole documents (undo/redo): they are
+   * turned into steps, and saved again in the new form. A damaged history is dropped, never
+   * the document. */
+  restore(s: {doc?: Doc; history?: unknown; history_pos?: unknown; undo?: {doc: Doc; label: string}[]; redo?: {doc: Doc; label: string}[]}) {
+    const doc = s.doc ? {...emptyDoc(), ...s.doc} : emptyDoc()
+    doc.db = {...emptyDb(), ...(doc.db ?? {})}
+    this.doc = freeze(doc)
+    this.steps = []; this.pos = 0; this.dirtyFrom = 0; this.posChanged = false
+    try {
+      if (Array.isArray(s.history) && s.history.length) {
+        if (!s.history.every(isStep)) throw new Error("damaged undo history")
+        const pos = Number(s.history_pos ?? s.history.length)
+        if (!Number.isInteger(pos) || pos < 0 || pos > s.history.length) throw new Error("damaged undo history")
+        this.steps = s.history as Step[]; this.pos = pos; this.dirtyFrom = this.steps.length
+      } else if (s.undo?.length || s.redo?.length) {
+        const chain = [...(s.undo ?? []).map(h => h.doc), s.doc ?? emptyDoc(), ...[...(s.redo ?? [])].reverse().map(h => h.doc)]
+        const labels = [...(s.undo ?? []).map(h => h.label), ...[...(s.redo ?? [])].reverse().map(h => h.label)]
+        for (let i = 0; i < labels.length; i++) {
+          const st = step(labels[i], chain[i], chain[i + 1])
+          this.steps.push(st ?? {label: labels[i], fwd: [], back: []})
+        }
+        this.pos = s.undo?.length ?? 0
+        this.posChanged = true
+      }
+    } catch (e) {
+      console.warn(String(e), "— the document is kept, its undo history is not")
+      this.steps = []; this.pos = 0; this.posChanged = true
+    }
     this.notify("restore")
   }
+}
+
+/** Documents are never changed in place: every change goes through a document command, so a
+ * stray change fails at once instead of corrupting the history. Shared parts are already frozen
+ * and are skipped, so this only walks what a command changed. */
+function freeze<T>(x: T): T {
+  const go = (o: any) => { if (o && typeof o === "object" && !Object.isFrozen(o)) { Object.freeze(o); for (const k in o) go(o[k]) } }
+  go(x)
+  return x
 }
 
 export const store = new Store()
@@ -213,6 +286,15 @@ defineCommand({name: "curves.hide", label: "Hide", undoable: true,
   apply: (d, a: {ids: string[]; hide: boolean}) => { for (const id of a.ids) { if (a.hide) d.hidden[id] = true; else delete d.hidden[id] } }})
 defineCommand({name: "curves.tag", label: "Tag", undoable: true,
   apply: (d, a: {ids: string[]; tag: string}) => { for (const id of a.ids) d.tags[id] = Array.from(new Set([...(d.tags[id] ?? []), a.tag])) }})
+defineCommand({name: "curves.untag", label: "Remove tag", undoable: true,
+  apply: (d, a: {ids: string[]; tag: string}) => {
+    for (const id of a.ids) {
+      if (!d.tags[id]?.includes(a.tag)) continue
+      const rest = d.tags[id].filter(t => t !== a.tag)
+      if (rest.length) d.tags[id] = rest
+      else delete d.tags[id]
+    }
+  }})
 
 defineCommand({name: "window.open", label: "Open window", undoable: true,
   apply: (d, a: {win: Win}) => { d.windows[a.win.id] = a.win; d.order.push(a.win.id) }})
@@ -246,6 +328,10 @@ defineCommand({name: "analysis.override", label: "Override failure detection", u
     if (a.value) w.overrides[a.id] = a.value
     else delete w.overrides[a.id]
   }})
+
+// Workflow provenance: a run is recorded after its steps (undoing it drops the record first)
+defineCommand({name: "workflow.record_run", label: "Record a workflow run", undoable: true,
+  apply: (d, a: {run: WorkflowRun}) => { d.runs = [...(d.runs ?? []), a.run].slice(-200) }})
 
 // Edit database: every change is one command and one undo step, whatever its size
 defineCommand({name: "db.add_column", label: "Add database column", undoable: true,

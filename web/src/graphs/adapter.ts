@@ -9,7 +9,7 @@ import {
   LinearScale, LogAxis, LogColorMapper, LogScale, Range1d, Span, BoxAnnotation, TapTool, Legend, LegendItem,
   PanTool, WheelZoomTool, BoxZoomTool, ResetTool, SaveTool,
 } from "@bokeh/bokehjs/build/js/lib/api/models"
-import {MouseMove, MouseLeave, SelectionGeometry} from "@bokeh/bokehjs/build/js/lib/core/bokeh_events"
+import {MouseMove, MouseLeave, RangesUpdate, SelectionGeometry} from "@bokeh/bokehjs/build/js/lib/core/bokeh_events"
 
 export type GlyphType = "multi_line" | "scatter" | "line" | "segment" | "rect" | "vbar" | "text"
 
@@ -46,6 +46,8 @@ export interface Handlers {
   onSelect?: (glyph: string, indices: number[], op: "replace" | "add" | "remove" | "toggle") => void
   onMove?: (x: number | null, y: number | null, y2: number | null) => void
   onLegend?: (label: string, dbl: boolean) => void
+  /** the view changed (zoom, pan, reset): x, y and secondary y ranges */
+  onRanges?: (x: [number, number], y: [number, number], y2?: [number, number]) => void
 }
 
 const mods = {shift: false, ctrl: false, alt: false}
@@ -83,6 +85,7 @@ export class Plot {
   ro: ResizeObserver
   y2map: {y: [number, number]; y2: [number, number]; ylog: boolean; y2log: boolean} | null = null
   building: Promise<void> | null = null
+  lastScene: Scene | null = null
 
   constructor(el: HTMLElement, handlers: Handlers, theme: Theme) {
     this.el = el
@@ -106,6 +109,7 @@ export class Plot {
 
   async render(scene: Scene, theme: Theme) {
     if (this.building) await this.building
+    this.lastScene = scene
     const themeChanged = theme.dark !== this.theme.dark
     this.theme = theme
     if (scene.key === this.key && this.fig && !themeChanged) {
@@ -258,6 +262,10 @@ export class Plot {
       this.handlers.onMove?.(e.x, e.y, y2)
     })
     fig.on_event(MouseLeave, () => this.handlers.onMove?.(null, null, null))
+    fig.on_event(RangesUpdate, (e: any) => {
+      const r2 = fig.extra_y_ranges?.y2
+      this.handlers.onRanges?.([e.x0, e.x1], [e.y0, e.y1], r2 ? [r2.start, r2.end] : undefined)
+    })
     this.fig = fig
     this.key = scene.key
     // dockview attaches panel content before it has a size: a canvas created then stays tiny
@@ -281,6 +289,29 @@ export class Plot {
     if (!this.el.offsetWidth || !this.el.offsetHeight) return null
     const timeout = new Promise<null>(r => setTimeout(() => r(null), 8000))
     try { return await Promise.race([this.view.export("png", true).to_blob(), timeout]) } catch { return null }
+  }
+
+  /** The plot as SVG markup (BokehJS's SVG backend: vector, no eval). With `light`, a plot shown
+   * in the dark theme is drawn again in the light theme for the picture, then put back. */
+  async svg(opts: {light?: boolean; transparent?: boolean; scene?: Scene} = {}): Promise<{svg: string; width: number; height: number} | null> {
+    if (this.building) await this.building
+    if (!this.view || !this.el.offsetWidth || !this.el.offsetHeight) return null
+    const theme = this.theme, shown = this.lastScene
+    const target = opts.light ? {dark: false} : theme
+    // the caller's scene for the picture (every point, built for the picture's theme), else the shown one
+    const swap = shown && (opts.scene || target.dark !== theme.dark)
+    if (swap) { if (target.dark !== theme.dark) this.key = ""; await this.render(opts.scene ?? shown!, target) }
+    const fig = this.fig
+    const alpha = [fig.background_fill_alpha, fig.border_fill_alpha]
+    try {
+      if (opts.transparent) { fig.background_fill_alpha = 0; fig.border_fill_alpha = 0 }
+      const layer = this.view.export("svg", false)
+      const svg = await (await layer.to_blob()).text()
+      return {svg, width: layer.bbox?.width ?? this.el.offsetWidth, height: layer.bbox?.height ?? this.el.offsetHeight}
+    } finally {
+      if (opts.transparent) { fig.background_fill_alpha = alpha[0]; fig.border_fill_alpha = alpha[1] }
+      if (swap) { if (target.dark !== theme.dark) this.key = ""; await this.render(shown!, theme) }
+    }
   }
 
   dispose(full = true) {

@@ -14,11 +14,11 @@ const RAW = import.meta.glob("./pages/*.md", {query: "?raw", import: "default", 
 
 /** Table of contents: group → page ids, in reading order. */
 export const CONTENTS: [string, string[]][] = [
-  ["Start here", ["index", "getting-started", "screen", "glossary"]],
+  ["Start here", ["index", "getting-started", "screen", "preferences", "glossary"]],
   ["Workspaces and data", ["workspaces", "data-selector", "data-browser", "language", "database"]],
   ["Graphs and selection", ["graph", "selection", "inspector"]],
-  ["Analyses", ["cleaning", "extraction", "tddb", "em", "degradation", "nvm", "jedec"]],
-  ["Workflows", ["workflows", "script-console"]],
+  ["Analyses", ["cleaning", "extraction", "recipes", "tddb", "em", "degradation", "nvm", "jedec"]],
+  ["Workflows", ["workflows", "hts", "script-console"]],
   ["Reports", ["report"]],
   ["Reference", ["commands", "shortcuts", "standards", "standards-tddb", "standards-em", "standards-hci", "standards-bti", "standards-nvm", "examples"]],
 ]
@@ -222,10 +222,19 @@ function generated(name: string, arg: string): HTMLElement {
     }
     case "recipes": {
       api("recipes").then(r => {
-        const t = h("table", {class: "grid"}, h("tr", {}, ...["recipe", "what it extracts", "unit", "needs"].map(c => h("th", {}, c))))
-        for (const [k, v] of Object.entries(r) as [string, any][]) t.append(h("tr", {}, h("td", {}, h("code", {}, k)), h("td", {}, v.label), h("td", {}, v.unit), h("td", {}, JSON.stringify(v.needs ?? {}))))
+        const t = h("table", {class: "grid"}, h("tr", {}, ...["recipe", "what it extracts", "unit", "needs", "from"].map(c => h("th", {}, c))))
+        for (const [k, v] of Object.entries(r) as [string, any][]) t.append(h("tr", {}, h("td", {}, h("code", {}, k)), h("td", {}, v.label), h("td", {}, v.unit), h("td", {}, JSON.stringify(v.needs ?? {})),
+          h("td", {}, ({builtin: "built-in", reference: "reference recipe", shared: "shared", user: "yours"} as Record<string, string>)[v.folder] ?? "")))
         box.append(t)
       }).catch(() => box.append("Recipes could not be loaded."))
+      return box
+    }
+    case "recipe-functions": {
+      api("recipes/functions").then(r => {
+        const t = h("table", {class: "grid"}, h("tr", {}, h("th", {}, "name or function"), h("th", {}, "meaning")))
+        for (const [k, v] of [...Object.entries(r.names), ...Object.entries(r.functions)] as [string, string][]) t.append(h("tr", {}, h("td", {}, h("code", {}, k)), h("td", {}, v)))
+        box.append(t)
+      }).catch(() => box.append("Functions could not be loaded."))
       return box
     }
     case "version": return h("span", {}, app.version)

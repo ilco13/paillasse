@@ -4,7 +4,7 @@
 
 import {Plot, type Glyph, type Scene} from "../graphs/adapter.ts"
 import {probit, sceneKey} from "../graphs/build.ts"
-import {CATEGORICAL, MARKERS, attr, attrOverrides, curveLabel, data, ensureArrays, filterIds, fmt, selection, setSelection, visibleIds} from "../data.ts"
+import {catColour, CATEGORICAL, MARKERS, attr, attrOverrides, curveLabel, data, ensureArrays, filterIds, fmt, selection, setSelection, visibleIds} from "../data.ts"
 import {store, newId, type LifeWin} from "../store.ts"
 import {api} from "../api.ts"
 import {app, emit, type WinView} from "./app.ts"
@@ -61,7 +61,7 @@ function checksBlock(el: HTMLElement, checks: any[]) {
   for (const c of checks ?? []) el.append(h("div", {class: "check"}, h("span", {class: `st ${c.status}`}, c.status),
     h("span", {}, c.text, c.clause ? h("span", {class: "muted"}, ` — ${c.clause}${c.provisional ? " (provisional)" : ""}`) : "")))
 }
-function lotColour(lots: string[], l: string) { return CATEGORICAL[Math.max(lots.indexOf(l), 0) % CATEGORICAL.length] }
+function lotColour(lots: string[], l: string) { return catColour(Math.max(lots.indexOf(l), 0), l) }
 const PROB = [0.001, 0.01, 0.05, 0.1, 0.2, 0.5, 0.8, 0.9, 0.99, 0.999]
 
 // ------------------------------------------------------------------ EM
@@ -90,9 +90,10 @@ const EM: Mech = {
         ["material", r.material], ["data", `${r.n} lines, ${r.n_fail} failures, ${r.n - r.n_fail} survivors; ${r.conditions.length} conditions (j, T)`]]))
     for (const w of r.warnings) el.append(h("div", {class: "warn-text"}, w))
     el.append(h("div", {class: "section"}, `Per-lot lifetimes (${r.use.lines} lines, ${r.use.ppm} ppm at ${r.use.j} MA/cm², ${r.use.T} °C)`),
-      table(["lot", "n / fail", "factor", "t50 at reference", "CI", "t at use", "CI"],
+      table(["lot", "n / fail", "factor", "t50 at reference", "CI", "t at use", "CI (Wald)", "CI (likelihood ratio)"],
         r.lots.map((l: any) => [l.lot + (l.lot === r.worst_lot ? " (worst)" : ""), `${l.n} / ${l.n_fail}`, `×${fmt(l.factor)}`,
-          `${fmt(l.t50_ref_h)} h`, ci(l.t50_ci), yrs(l.t_use_h * 3600), l.t_use_ci ? `${yrs(l.t_use_ci[0] * 3600)} – ${yrs(l.t_use_ci[1] * 3600)}` : ""]),
+          `${fmt(l.t50_ref_h)} h`, ci(l.t50_ci), yrs(l.t_use_h * 3600), l.t_use_ci ? `${yrs(l.t_use_ci[0] * 3600)} – ${yrs(l.t_use_ci[1] * 3600)}` : "",
+          l.t_use_ci_lr ? `${yrs(l.t_use_ci_lr[0] * 3600)} – ${yrs(l.t_use_ci_lr[1] * 3600)}` : "—"]),
         i => r.lots[i].lot === r.worst_lot ? "failed" : ""))
     checksBlock(el, r.checks)
   },
@@ -138,8 +139,8 @@ const EM: Mech = {
   tables: r => [
     {title: "EM model (lognormal, Black's law)", columns: ["quantity", "value", "CI"],
       rows: [["σ", r.params.sigma.value, r.params.sigma.ci], ["n", r.params.n.value, r.params.n.ci ?? "fixed"], ["Ea (eV)", r.params.Ea.value, r.params.Ea.ci ?? "fixed"]]},
-    {title: `EM per-lot lifetimes (${r.use.lines} lines, ${r.use.ppm} ppm, ${r.use.j} MA/cm², ${r.use.T} °C)`, columns: ["lot", "t50 ref (h)", "t at use (h)", "CI (h)"],
-      rows: r.lots.map((l: any) => [l.lot + (l.lot === r.worst_lot ? " (worst)" : ""), l.t50_ref_h, l.t_use_h, l.t_use_ci])},
+    {title: `EM per-lot lifetimes (${r.use.lines} lines, ${r.use.ppm} ppm, ${r.use.j} MA/cm², ${r.use.T} °C)`, columns: ["lot", "t50 ref (h)", "t at use (h)", "CI Wald (h)", "CI likelihood ratio (h)"],
+      rows: r.lots.map((l: any) => [l.lot + (l.lot === r.worst_lot ? " (worst)" : ""), l.t50_ref_h, l.t_use_h, l.t_use_ci, l.t_use_ci_lr ?? ""])},
   ],
 }
 
@@ -457,6 +458,8 @@ export class LifeView implements WinView {
     if (!pk) return
     setSelection(idx.map(i => pk[i]?.curve).filter(Boolean), null, this.id, op)
   }
+
+  pictureParts() { return [this.a, this.b].map(plot => ({plot})) }
 
   async png() {
     const out: {title: string; blob: Blob}[] = []

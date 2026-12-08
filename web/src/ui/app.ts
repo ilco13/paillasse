@@ -1,5 +1,6 @@
 // Application context: dockview desktop, theme, active window, cursor, workspace, panels.
 
+import type {PicturePart} from "./picture.ts"
 import {createDockview, themeDark, themeLight, type DockviewApi, type IContentRenderer} from "dockview"
 import {store, type Win} from "../store.ts"
 import type {Sync, SyncState} from "../api.ts"
@@ -9,6 +10,8 @@ export interface WinView {
   element: HTMLElement
   update(): void
   png?(): Promise<{title: string; blob: Blob}[]>
+  /** the plots of the window, for Copy graph and SVG / PNG export */
+  pictureParts?(): PicturePart[]
   dispose(): void
   focusTarget?(): HTMLElement | null
 }
@@ -28,7 +31,7 @@ export const app = {
   factories: {} as Record<string, (win: Win) => WinView>,
   fixed: {} as Record<string, () => {element: HTMLElement; update(): void}>,
   fixedViews: new Map<string, {element: HTMLElement; update(): void}>(),
-  layout: null as null | {screen: {w: number; h: number; dpr: number}; json: any},
+  layout: null as null | {screen: {w: number; h: number; dpr: number}; json: any; minimised?: string[]},
   restoringLayout: false,
   listeners: new Set<(why: string) => void>(),
   warnings: [] as string[],
@@ -74,14 +77,18 @@ export function initDesktop(el: HTMLElement) {
         }
         const floating = group.api.location.type === "floating"
         el.append(
+          floating ? h("button", {title: "Minimise (restore it from the bar at the bottom of the desktop)", "aria-label": "minimise", "data-action": "win-minimise",
+            onclick: () => minimiseGroup(group)}, "▁") : "",
           h("button", {title: floating ? "Dock this window" : "Float this window (MDI)", "aria-label": floating ? "dock" : "float",
             onclick: () => { const p = group.activePanel; if (p) floating ? dockWindow(p.id) : floatWindow(p.id) }}, floating ? "⊟" : "⧉"),
-          floating ? "" : h("button", {title: "Maximise / restore", "aria-label": "maximise", onclick: () => group.api.isMaximized() ? group.api.exitMaximized() : group.api.maximize()}, "□"))
+          floating ? h("button", {title: "Maximise / restore", "aria-label": "maximise", "data-action": "win-maximise", onclick: () => toggleFloatMax(group)}, "□")
+            : h("button", {title: "Maximise / restore", "aria-label": "maximise", onclick: () => group.api.isMaximized() ? group.api.exitMaximized() : group.api.maximize()}, "□"))
       }
-      return {element: el, init: () => { render(); group.api.onDidLocationChange(render) }, dispose() {}} as any
+      return {element: el, init: () => { render(); group.api.onDidLocationChange(() => { render(); if (group.api.location.type !== "floating") forgetMinimised(group.id) }) }, dispose() {}} as any
     },
   })
   app.dv = dv
+  dv.onDidRemoveGroup(g => forgetMinimised(g.id))
   dv.onDidActivePanelChange(e => {
     const id = (e as any)?.panel?.id ?? (e as any)?.id
     if (id && store.doc.windows[id]) { app.activeWin = id; emit("active") }
@@ -126,7 +133,7 @@ export const mdi = {on: localStorage.getItem("paillasse:mdi") === "1", n: 0}
 export function setMdi(on: boolean) {
   mdi.on = on
   localStorage.setItem("paillasse:mdi", on ? "1" : "")
-  if (on) cascade(); else for (const id of store.doc.order) dockWindow(id, false)
+  if (on) cascade(); else { restoreAllMinimised(); for (const id of store.doc.order) dockWindow(id, false) }
   saveLayout()
 }
 
@@ -169,6 +176,7 @@ export function floatWindow(id: string, save = true) {
 export function dockWindow(id: string, save = true) {
   const dv = app.dv!, p = dv.getPanel(id)
   if (!p || p.group.api.location.type !== "floating") return
+  if (minimisedGroups.has(p.group.id)) restoreGroup(p.group, false)
   const target = dv.groups.find(g => g.api.location.type === "grid" && !g.panels.some(x => app.fixed[x.id]))
   const desk = dv.getPanel("desk")
   if (target) p.api.moveTo({group: target, position: "center"})
@@ -181,7 +189,95 @@ export function dockWindow(id: string, save = true) {
   if (save) saveLayout()
 }
 
+// ------------------------------------------------------------------ minimised floating windows
+
+/** Floating (MDI) groups that are minimised: hidden, with a button each in the bar at the bottom
+ * of the desktop. Kept in the saved layout (never undone, like the rest of the layout). */
+export const minimisedGroups = new Set<string>()
+const floatMax = new Map<string, any>()
+
+type Group = DockviewApi["groups"][number]
+function overlayOf(g: Group): any {
+  return (app.dv as any)?.component?.floatingGroups?.find((f: any) => f.group === g)?.overlay
+}
+function floatBox(g: Group): HTMLElement | null {
+  return overlayOf(g)?.element ?? (g as any).element?.closest?.(".dv-resize-container") ?? null
+}
+
+export function minimiseGroup(g: Group, save = true) {
+  if (g.api.location.type !== "floating") return
+  const box = floatBox(g)
+  if (!box) return
+  box.style.display = "none"
+  minimisedGroups.add(g.id)
+  renderMdiBar()
+  if (save) saveLayout()
+}
+
+export function restoreGroup(g: Group, save = true) {
+  const box = floatBox(g)
+  if (box) box.style.display = ""
+  minimisedGroups.delete(g.id)
+  renderMdiBar()
+  if (save) saveLayout()
+}
+
+/** The window's group is shown again if it was minimised; returns a function that minimises it
+ * again (for taking a picture of a minimised window). */
+export function unminimise(panelId: string): () => void {
+  const g = app.dv?.getPanel(panelId)?.group
+  if (!g || !minimisedGroups.has(g.id)) return () => {}
+  restoreGroup(g, false)
+  return () => minimiseGroup(g, false)
+}
+
+/** Bring a window to the front, restoring it first if it is minimised. */
+export function showWindow(id: string) {
+  const p = app.dv?.getPanel(id)
+  if (!p) return
+  if (minimisedGroups.has(p.group.id)) restoreGroup(p.group)
+  p.api.setActive()
+}
+
+export function restoreAllMinimised() {
+  for (const g of app.dv?.groups ?? []) if (minimisedGroups.has(g.id)) restoreGroup(g, false)
+  saveLayout()
+}
+
+function forgetMinimised(id: string) {
+  if (!minimisedGroups.delete(id)) return
+  renderMdiBar()
+}
+
+/** A floating window fills the desktop, or goes back to where it was. */
+export function toggleFloatMax(g: Group) {
+  const ov = overlayOf(g)
+  if (!ov?.setBounds) return
+  const el = document.getElementById("desktop")!
+  const prev = floatMax.get(g.id)
+  if (prev) { ov.setBounds(prev); floatMax.delete(g.id) }
+  else { floatMax.set(g.id, ov.toJSON()); ov.setBounds({left: 0, top: 0, width: el.clientWidth, height: el.clientHeight}) }
+  saveLayout()
+}
+
+/** The bar of minimised windows, at the bottom of the desktop. */
+export function renderMdiBar() {
+  const desk = document.getElementById("desktop")
+  if (!desk) return
+  let bar = desk.querySelector<HTMLElement>(":scope > .mdi-bar")
+  const groups = (app.dv?.groups ?? []).filter(g => minimisedGroups.has(g.id))
+  if (!groups.length) { bar?.remove(); return }
+  if (!bar) { bar = h("div", {class: "mdi-bar", role: "toolbar", "aria-label": "minimised windows"}); desk.append(bar) }
+  bar.innerHTML = ""
+  for (const g of groups) {
+    const titles = g.panels.map(p => p.title ?? p.id)
+    bar.append(h("button", {"data-minimised": g.activePanel?.id ?? g.id, title: `Restore ${titles.join(", ")}`,
+      onclick: () => { restoreGroup(g); g.activePanel?.api.setActive() }}, `▣ ${titles[0]}${titles.length > 1 ? ` +${titles.length - 1}` : ""}`))
+  }
+}
+
 export function cascade() {
+  restoreAllMinimised()
   mdi.n = 0
   for (const id of store.doc.order) { dockWindow(id, false); floatWindow(id, false) }
   saveLayout()
@@ -242,14 +338,14 @@ export function toggleFixed(id: "sidebar" | "inspector") {
 
 export function saveLayout() {
   if (!app.dv || !app.ws || app.ws.readonly) return
-  app.layout = {screen: {w: innerWidth, h: innerHeight, dpr: devicePixelRatio}, json: app.dv.toJSON()}
+  app.layout = {screen: {w: innerWidth, h: innerHeight, dpr: devicePixelRatio}, json: app.dv.toJSON(), minimised: [...minimisedGroups]}
   app.sync?.touchState()
 }
 
 /** Restore a saved layout on any screen size: the grid scales to the new desktop, floating
  * windows are clamped into view, windows that no longer fit are tabbed together. The original
  * layout is kept (not overwritten) until the user changes the layout. */
-export function restoreLayout(saved: {screen: {w: number; h: number; dpr: number}; json: any} | null) {
+export function restoreLayout(saved: {screen: {w: number; h: number; dpr: number}; json: any; minimised?: string[]} | null) {
   const dv = app.dv!
   app.restoringLayout = true
   try {
@@ -259,6 +355,9 @@ export function restoreLayout(saved: {screen: {w: number; h: number; dpr: number
     for (const k of Object.keys(panels)) if (!ids.has(k) && !app.fixed[k]) return false
     dv.fromJSON(saved.json)
     fitToScreen(false)
+    minimisedGroups.clear()
+    for (const id of saved.minimised ?? []) { const g = dv.groups.find(x => x.id === id); if (g) minimiseGroup(g, false) }
+    renderMdiBar()
     app.layout = saved
     return true
   } catch (e) {

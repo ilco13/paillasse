@@ -16,6 +16,8 @@ function assert(c, msg) { if (!c) throw new Error("assertion failed: " + msg) }
   const errors = []
   p.on("console", m => { if (m.type() === "error") errors.push(m.text()) })
   p.on("pageerror", e => errors.push("pageerror: " + e.message))
+  const syncFrames = []
+  p.on("websocket", ws => ws.on("framesent", f => { if (typeof f.payload === "string" && f.payload.startsWith('{"type":"sync"')) syncFrames.push(f.payload) }))
   await p.addInitScript(() => document.addEventListener("securitypolicyviolation", e => console.error(`CSP violation ${e.violatedDirective} ${e.sourceFile}:${e.lineNumber}`)))
   const doc = () => p.evaluate(() => window.__paillasse.doc)
   const idle = () => p.waitForFunction(() => !document.querySelector("#overlay .dialog"))
@@ -40,20 +42,24 @@ function assert(c, msg) { if (!c) throw new Error("assertion failed: " + msg) }
   const dup = seen.filter((c, i) => seen.indexOf(c) !== i)
   assert(dup.length === 0 && seen.includes("edit.undo"), `no command twice in the title bar (${dup.join(", ")})`)
 
-  step(2, "load two releases of one test plan and a TDDB test plan")
+  step(2, "load HDF5 files: both releases of PARAM_MOS and the TDDB files, some sets spread over several files")
   await p.keyboard.press("Control+o")
-  await p.click("[data-col=technology] [data-item=T28LP]")
-  await p.click("[data-col=maskset] [data-item=M28A]")
-  for (const l of ["K2801", "K2802", "K2803"]) await p.check(`[data-lot=${l}]`)
-  await p.check("[data-plan=PARAM_MOS]")
-  await p.check('[data-release="PARAM_MOS/r1"]')  // both releases explicitly (radio "latest" is the default)
-  await p.check('[data-release="PARAM_MOS/r2"]')
-  await p.check("[data-plan=TDDB_CVS]")
+  await p.waitForSelector("[data-tab=files].on")
+  const folder = '[data-folder="examples/T28LP/M28A"] input'
+  await p.fill("[data-field=file-filter]", "PARAM_MOS")
+  await p.check(folder)  // the folder's box ticks the files the filter shows
+  assert(await p.locator('[data-file$="K2801_PARAM_MOS_r1_W01.h5"] [data-action=select-set]').count() === 1, "a set in several files is marked")
+  await p.fill("[data-field=file-filter]", "TDDB_CVS")
+  await p.check(folder)
+  await p.fill("[data-field=file-filter]", "")
+  const sum = await p.locator("[data-status=load-summary]").innerText()
+  assert(/^12 file\(s\)/.test(sum) && !/only part of/.test(sum), "12 files, whole sets: " + sum)
+  await p.screenshot({path: `${OUT}/0-load-files.png`})
   await p.click("[data-action=load]")
   await idle()
   await p.waitForFunction(() => /curves/.test(document.getElementById("statusbar").innerText) && !/⏳/.test(document.getElementById("statusbar").innerText), null, {timeout: 60000})
   const d1 = await doc()
-  assert(d1.loads.length === 1, "one load")
+  assert(d1.loads.length === 1 && d1.loads[0].query.files.length === 12, "one load of 12 files")
   console.log("  ", await status())
 
   step(3, "browse with facets, save a named selection, plot it")
@@ -106,6 +112,35 @@ function assert(c, msg) { if (!c) throw new Error("assertion failed: " + msg) }
   await p.mouse.click(plot.x + plot.width * 0.5, plot.y + plot.height * 0.5, {button: "right"})
   await p.click(".ctxmenu button:has-text('Restore')")
   assert(Object.keys((await doc()).excluded).length === 0, "restore")
+  // display decimation: zooming out puts more points on the same pixel, so fewer are drawn; the
+  // header says how many; every point is still in the data
+  const drawnNow = () => p.evaluate(() => {
+    const v = [...window.__paillasseData.app.views.values()].find(v => v.built?.pick)
+    let pts = 0
+    for (const s of v.plots[0].sources.values()) pts += s.data.x?.length ?? 0
+    const f = v.plots[0].fig
+    return {pts, drawn: v.built.drawn ?? null, views: v.views.filter(Boolean).length, xr: [f.x_range.start, f.x_range.end],
+      head: v.head.querySelector("[data-drawn]")?.getAttribute("data-drawn") ?? null}
+  })
+  const drawn0 = await drawnNow()
+  await p.mouse.move(plot.x + plot.width * 0.5, plot.y + plot.height * 0.5)
+  for (let i = 0; i < 4; i++) { await p.mouse.wheel(0, 300); await p.waitForTimeout(40) }
+  await p.waitForTimeout(1500)
+  assert((await drawnNow()).views === 1, "a wheel zoom records the view")
+  // the 57-point curves are 2.5 px apart: widen x (as a strong zoom out would) so they fall within a pixel
+  await p.evaluate(() => {
+    const v = [...window.__paillasseData.app.views.values()].find(v => v.built?.pick)
+    const f = v.plots[0].fig
+    f.x_range.setv({start: -60, end: 60})
+    v.plots[0].view.trigger_ranges_update_event()
+  })
+  await p.waitForTimeout(1500)
+  const drawn1 = await drawnNow()
+  assert(drawn1.views > 0 && drawn1.pts < drawn0.pts && drawn1.drawn && drawn1.head === `${drawn1.drawn.shown}/${drawn1.drawn.total}`,
+    `zoomed out: ${JSON.stringify(drawn0)} -> ${JSON.stringify(drawn1)}`)
+  const [shown, total] = drawn1.head.split("/").map(Number)
+  console.log(`   decimation: ${drawn0.pts} points drawn, ${shown} of ${total} once zoomed out`)
+  await p.click("[data-window] .bk-tool-icon-reset, [data-window] [title='Reset']").catch(() => {})
 
   step(5, "cleaning flags")
   await p.click("[data-menu=Analysis]"); await p.click("[data-cmd='analysis.clean']")
@@ -133,11 +168,128 @@ function assert(c, msg) { if (!c) throw new Error("assertion failed: " + msg) }
   assert(picked >= 1, "box plot point → curve")
   await p.screenshot({path: `${OUT}/2-extraction.png`})
 
+  step("6a", "recipe editor: a literature method as data, tried, saved, then extracted")
+  await p.click("[data-menu=Analysis]"); await p.click("[data-cmd='analysis.recipes']")
+  await p.waitForSelector(".recipe-editor [data-recipe=Vt_Y]")
+  assert(await p.locator(".recipe-editor [data-recipe=SS]").isDisabled(), "built-in recipes are read-only")
+  await p.click(".recipe-editor [data-recipe=Vt_Y]")
+  const setJson = async obj => {
+    await p.click(".recipe-json .cm-content"); await p.keyboard.press("Control+a")
+    await p.keyboard.insertText(JSON.stringify(obj, null, 1))
+  }
+  const vtY = await p.evaluate(() => fetch("api/recipes").then(r => r.json()).then(r => r.Vt_Y))
+  delete vtY.folder
+  await setJson({...vtY, name: "Vt_Y_mine", result: "v0 - zz"})
+  await p.click("[data-action=recipe-validate]")
+  await p.waitForFunction(() => /result: unknown name zz/.test(document.querySelector("[data-status=recipe]")?.textContent ?? ""))
+  await setJson({...vtY, name: "Vt_Y_mine"})
+  await p.click("[data-action=recipe-try]")
+  await p.waitForSelector("[data-table=recipe-steps]", {timeout: 30000})
+  const tried = await p.evaluate(() => ({steps: document.querySelectorAll("[data-table=recipe-steps] tr").length,
+    status: document.querySelector("[data-status=recipe]").textContent}))
+  assert(tried.steps === 9 && /1 values?/.test(tried.status), `tried: ${JSON.stringify(tried)}`)
+  await p.click("[data-action=recipe-save]")
+  await p.waitForSelector(".recipe-editor [data-recipe=Vt_Y_mine]")
+  await p.click("[data-action=recipe-extract]")
+  await p.waitForFunction(() => {
+    const v = [...window.__paillasseData.data.extracted.values()].filter(r => r.Vt_Y_mine !== undefined)
+    return v.length > 50
+  }, null, {timeout: 60000})
+  const medians = await p.evaluate(() => {
+    const m = k => { const v = [...window.__paillasseData.data.extracted.values()].map(r => r[k]).filter(x => x !== undefined).sort((a, b) => a - b); return v[v.length >> 1] }
+    return {y: m("Vt_Y_mine"), gm: m("Vt_maxgm")}
+  })
+  assert(Math.abs(medians.y - medians.gm) < 0.1, `Vt_Y and Vt_maxgm agree within 0.1 V: ${JSON.stringify(medians)}`)
+  console.log(`   recipe Vt_Y_mine: median ${medians.y.toFixed(3)} V (Vt_maxgm ${medians.gm.toFixed(3)} V)`)
+  for (const w of Object.values((await doc()).windows).filter(w => w.recipe === "Vt_Y_mine")) await p.evaluate(id => window.__paillasse.dispatch("window.close", {id}), w.id)
+
+  step("6b", "graphs: Id–Vg at three drain voltages, C(V) at two frequencies, box plot by split, wafer maps, distribution")
+  const openWin = a => p.evaluate(a => window.__paillasse.exec("window.new", a), a)
+  const drawn = async id => {
+    await p.waitForFunction(id => /\d+ curves/.test(document.querySelector(`[data-window="${id}"] .graph-head`)?.textContent ?? "")
+      && document.querySelector(`[data-window="${id}"] .plotbox .plot`), id, {timeout: 30000})
+      .catch(async e => { throw new Error(`graph ${id} not drawn: ${await p.evaluate(id => document.querySelector(`[data-window="${id}"]`)?.innerText ?? "no window", id)}`) })
+    await p.waitForTimeout(800)
+    return p.evaluate(id => {
+      const el = document.querySelector(`[data-window="${id}"]`)
+      const n = Number((el.querySelector(".graph-head").textContent.match(/(\d+) curves/) ?? [])[1])
+      const rows = [...el.querySelectorAll(".graph-foot tr")].slice(1).map(tr => [...tr.children].map(td => td.textContent))
+      return {n, errors: [...el.querySelectorAll(".err-text, .warn-text")].map(e => e.textContent), maps: el.querySelectorAll(".plotbox").length,
+        titles: [...el.querySelectorAll(".ptitle")].map(e => e.textContent), rows}
+    }, id)
+  }
+  let g = await drawn(await openWin({kind: "graph", title: "Id–Vg by Vd", selection: "meas=Id(Vg) L=0.1 die_x=0 die_y=0", graph: {x: "Vg", y: "abs(Id)", ylog: true, colourBy: "Vd"}}))
+  assert(g.n > 0 && g.n % 3 === 0 && !g.errors.length, `Id–Vg: three drain voltages per device (${g.n} curves) ${g.errors}`)
+  await p.screenshot({path: `${OUT}/2b-idvg-vd.png`})
+  g = await drawn(await openWin({kind: "graph", title: "C(V)", selection: "meas=C(V) die_x=0 die_y=0", graph: {x: "V", y: "C", colourBy: "f"}}))
+  assert(g.n > 0 && g.n % 2 === 0 && !g.errors.length, `C(V): two frequencies (${g.n} curves) ${g.errors}`)
+  await p.screenshot({path: `${OUT}/2c-cv.png`})
+  const sel = "meas=Id(Vg) L=0.1 Vd=0.1"
+  g = await drawn(await openWin({kind: "graph", title: "Vt by split", selection: sel, graph: {type: "box", y: "Vt_maxgm", groupBy: "split"}}))
+  const med = Object.fromEntries(g.rows.map(r => [r[0], Number(r[3])]))
+  assert(!g.errors.length && Math.abs(med.HVT - med.REF - 0.040) < 0.008, `box plot: HVT 40 mV above REF (${JSON.stringify(med)}) ${g.errors}`)
+  await p.screenshot({path: `${OUT}/2d-box.png`})
+  g = await drawn(await openWin({kind: "graph", title: "Vt wafer maps", selection: sel, graph: {type: "wafer", y: "Vt_maxgm"}}))
+  assert(g.maps === 9 && !g.errors.length, `wafer maps: one per lot and wafer (${g.maps}: ${g.titles}) ${g.errors}`)
+  await p.screenshot({path: `${OUT}/2e-wafer.png`})
+  g = await drawn(await openWin({kind: "graph", title: "Vt distribution", selection: sel, graph: {type: "cdf", y: "Vt_maxgm", groupBy: "lot"}}))
+  assert(g.rows.length === 3 && g.rows.every(r => Number(r[1]) > 50) && !g.errors.length, `distribution per lot (${JSON.stringify(g.rows)}) ${g.errors}`)
+  await p.screenshot({path: `${OUT}/2f-cdf.png`})
+  for (const w of Object.values((await doc()).windows).filter(w => ["Id–Vg by Vd", "C(V)", "Vt by split", "Vt wafer maps", "Vt distribution"].includes(w.title)))
+    await p.evaluate(id => window.__paillasse.dispatch("window.close", {id}), w.id)
+
+  // sync: only the parts of the state that changed are sent (no change: no state at all)
+  await p.waitForTimeout(1500)
+  let n0 = syncFrames.length
+  await p.evaluate(() => window.__paillasse.exec("workspace.save"))
+  await p.waitForTimeout(800)
+  const quiet = syncFrames.slice(n0).map(f => JSON.parse(f))
+  assert(quiet.every(m => !m.state || !("doc" in m.state)), `an unchanged document is not sent again: ${quiet.map(m => Object.keys(m.state ?? {})).join(";")}`)
+  n0 = syncFrames.length
+  await p.evaluate(() => window.__paillasse.dispatch("selection.save", {name: "e2e_sync", filter: "lot=K2801"}))
+  await p.waitForTimeout(1200)
+  const changed = syncFrames.slice(n0).map(f => JSON.parse(f))
+  // a change goes as a patch on the version the server holds, not as the whole document
+  const patched = changed.filter(m => m.patch?.doc?.ops?.some(op => op.p.join("/") === "selections/e2e_sync"))
+  assert(patched.length && changed.every(m => !m.state?.doc), `a change sends a patch: ${changed.map(f => Object.keys(f)).join(";")}`)
+  const docBytes = await p.evaluate(() => JSON.stringify(window.__paillasse.doc).length)
+  await p.evaluate(() => window.__paillasse.dispatch("selection.remove", {name: "e2e_sync"}))
+  console.log(`   sync: ${quiet.length} frame(s) after a save without change (no document), a change sends ${JSON.stringify(patched[0].patch).length} bytes of patch instead of a ${docBytes}-byte document`)
+
   step(7, "TDDB in CVS with per-lot offsets and JEDEC checks")
   await search("meas=I(t)")
   await p.click("[data-menu=Analysis]"); await p.click("[data-cmd='analysis.tddb']")
   await p.waitForSelector("text=JEDEC compliance", {timeout: 90000})
   await p.screenshot({path: `${OUT}/3-tddb.png`})
+  const tddbStatus = await p.locator("[data-status]").first().textContent()
+  assert(/censored/.test(tddbStatus) && /jump/.test(tddbStatus), `TDDB statuses: ${tddbStatus}`)
+
+  step("7a", "Extract › Event / breakdown on I(t) and Value at / x at with extrapolation")
+  await p.click("[data-menu=Analysis]"); await p.click("[data-cmd='analysis.extract.Event']")
+  const evWin = (await p.evaluate(() => Object.values(window.__paillasse.doc.windows).find(w => w.recipe === "Event")))?.id
+  assert(evWin, "Event window opened")
+  await p.evaluate(id => window.__paillasse.dispatch("window.set", {id, patch: {params: {meas: "I(t)", secondary: "all"}}}), evWin)
+  await p.waitForFunction(() => [...window.__paillasseData.data.extracted.values()].filter(r => r.Event !== undefined).length > 20, null, {timeout: 60000})
+  const how = await p.evaluate(id => [...document.querySelectorAll(`[data-window="${id}"] table tr td:nth-child(7)`)].map(t => t.textContent), evWin)
+  assert(how.some(t => /^jump/.test(t)) && how.some(t => /censored/.test(t)), `event statuses: ${[...new Set(how)].join(" | ")}`)
+  await p.click("[data-tab=Settings]")
+  await p.waitForSelector("[data-param=criteria] select", {timeout: 5000}).catch(() => {})
+  assert(await p.locator("[data-param=criteria] select").count() >= 2, "criteria editor in Settings")
+  console.log(`   Event: ${how.filter(t => /^jump/.test(t)).length} breakdowns, ${how.filter(t => /censored/.test(t)).length} censored`)
+  await p.evaluate(id => window.__paillasse.dispatch("window.close", {id}), evWin)
+  await p.click("[data-tab=Data]")
+  await search("meas=Id(Vg) L=0.1")
+  await p.click("[data-menu=Analysis]"); await p.click("[data-cmd='analysis.extract.Interp']")
+  const inWin = (await p.evaluate(() => Object.values(window.__paillasse.doc.windows).find(w => w.recipe === "Interp")))?.id
+  await p.evaluate(id => window.__paillasse.dispatch("window.set", {id, patch: {params: {mode: "value_at", target: 1.2, extrapolate: 3, abs: 1}}}), inWin)
+  await p.click("[data-tab=Settings]")
+  await p.waitForFunction(() => [...window.__paillasseData.data.extracted.values()].filter(r => r.y_at_1p2 !== undefined).length > 20, null, {timeout: 60000})
+  const how2 = await p.evaluate(id => [...document.querySelectorAll(`[data-window="${id}"] table tr td:nth-child(7)`)].map(t => t.textContent), inWin)
+  console.log(`   Interp y at Vg = 1.2 V: ${how2.length} rows, ${how2.filter(t => /extrapolated/.test(t)).length} extrapolated`)
+  await p.waitForSelector("select[data-param=mode]", {timeout: 5000}).catch(() => {})
+  assert(await p.locator("select[data-param=mode]").count() === 1, "mode choice in Settings")
+  await p.evaluate(id => window.__paillasse.dispatch("window.close", {id}), inWin)
+  await p.click("[data-tab=Data]")
 
   step("7b", "Edit database: a rule on the wafer tab, a manual value, undo")
   await p.click("[data-menu=Edit]"); await p.click("[data-cmd='db.edit']")
@@ -161,8 +313,9 @@ function assert(c, msg) { if (!c) throw new Error("assertion failed: " + msg) }
   await p.waitForSelector("[data-facet=anneal]")
   await p.screenshot({path: `${OUT}/3b-database.png`})
 
-  step("7c", "load EM and HCI data; EM and HCI analyses; F1 opens the window's manual page")
+  step("7c", "load EM and HCI data by lot (EM of K2803 is in two files); EM and HCI analyses; F1 opens the window's manual page")
   await p.keyboard.press("Control+o")
+  await p.click("[data-tab=lots]")
   await p.click("[data-col=technology] [data-item=T28LP]")
   await p.click("[data-col=maskset] [data-item=M28A]")
   for (const l of ["K2801", "K2802", "K2803"]) await p.check(`[data-lot=${l}]`)
@@ -185,13 +338,27 @@ function assert(c, msg) { if (!c) throw new Error("assertion failed: " + msg) }
 
   step("7d", "script console and a reference workflow: bind, validate, run, review")
   await p.click("[data-menu=Workflow]"); await p.click("[data-cmd='workflow.console']")
-  await p.waitForSelector(".console-code")
-  await p.locator(".console-code").fill("r = paillasse.analyse('em')\npaillasse.result(round(r['params']['n']['value'], 2))\n")
+  await p.waitForSelector(".console-code .cm-content")
+  // the code editor: a refused import is underlined before anything runs, keywords are coloured,
+  // the paillasse API is completed
+  const code = p.locator(".console-code .cm-content")
+  await code.fill("import os\n")
+  await p.waitForSelector(".console-code .cm-lintRange-error", {timeout: 10000})
+  await code.fill("for c in paillasse.cur")
+  await p.waitForSelector(".cm-tooltip-autocomplete >> text=curves", {timeout: 10000})
+  await p.keyboard.press("Escape")
+  assert(await p.locator(".console-code .tok-keyword").count() > 0, "keywords highlighted")
+  await code.fill("r = paillasse.analyse('em')\npaillasse.result(round(r['params']['n']['value'], 2))\n")
+  await p.waitForSelector(".console-code .cm-lintRange-error", {state: "detached", timeout: 10000})
   await p.click("[data-action=console-run]")
   await p.waitForSelector("[data-status=console] >> text=result:", {timeout: 60000})
   assert(/result: 2(\.0)?\b/.test(await p.locator("[data-status=console]").innerText()), "console: EM n = 2")
   await p.click("[data-menu=Workflow]"); await p.click("[data-cmd='workflow.run']")
   await p.click("button[data-action=wf-run][data-wf=mos-vt-ss-ion]")
+  // every workflow with parameters starts with its configuration window
+  await p.waitForSelector("[data-status=wf-config] [data-param=group] select")
+  await p.click("[data-action=wf-config-ok]")
+  await p.waitForSelector("[data-status=wf-config-summary]")
   await p.click("[data-action=wf-validate]")
   await p.waitForSelector("[data-status=wf-ok]")
   await p.click("[data-action=wf-go]")
@@ -204,6 +371,164 @@ function assert(c, msg) { if (!c) throw new Error("assertion failed: " + msg) }
   assert(runs.length === 1 && runs[0].workflow === "reference/mos-vt-ss-ion" && runs[0].data_hash, "the run and its provenance are in the workspace")
   await p.waitForTimeout(3000)
 
+  step("7e", "HTS / stress voiding: configuration window (parameters, before and after files, difference, criterion), run, changes per device")
+  await p.click("[data-menu=Workflow]"); await p.click("[data-cmd='workflow.run']")
+  await p.click("button[data-action=wf-run][data-wf=hts-stress-voiding]")
+  await p.waitForSelector("[data-status=wf-config] table[data-param=checks] tr[data-row]")
+  const cfgRows = () => p.$$eval("table[data-param=checks] tr[data-row]", trs => trs.map(tr => [tr.querySelector("[data-col=parameter] select").value,
+    tr.querySelector("[data-col=before] button").textContent, tr.querySelector("[data-col=after] button").textContent,
+    tr.querySelector("[data-col=operation] select").value, tr.querySelector("[data-col=criterion] input").value]))
+  let rows = await cfgRows()
+  assert(rows.length === 4 && rows.map(r => r[0]).join() === "Vt_cc,Ioff,Cmax,R" && rows[1][3] === "decades" && rows[1][4] === "2" && rows[0][4] === "10"
+    && rows.every(r => r[1] === "K2804_HTS_t0.h5" && /^3 files: K2804_HTS_t168h_W01.h5, K2804_HTS_t168h_W02.h5, K2804_HTS_t168h_retest.h5/.test(r[2])),
+    "configuration: one row per parameter with before and after files, difference and criterion: " + JSON.stringify(rows))
+  // the after files of every row at once, from the drop-down list: drop the retest file, then take it again
+  await p.click("[data-col-all=after] button")
+  await p.waitForSelector("[data-popup=files] [data-file]")
+  await p.fill("[data-field=fp-filter]", "K2804 t168h")
+  assert(await p.locator("[data-popup=files] [data-file]").count() === 3, "the filter keeps the three t168h files")
+  await p.click("[data-popup=files] [data-file$='t168h_retest.h5'] input")
+  rows = await cfgRows()
+  assert(rows.every(r => /^2 files/.test(r[2])), "every row: two after files " + JSON.stringify(rows))
+  await p.click("[data-popup=files] [data-file$='t168h_retest.h5'] input")
+  await p.click("[data-action=fp-done]")
+  rows = await cfgRows()
+  assert(rows.every(r => /^3 files/.test(r[2])), "every row: three after files again")
+  await p.screenshot({path: `${OUT}/3e-hts-config.png`})
+  await p.click("[data-action=wf-config-ok]")
+  await p.waitForSelector("[data-status=wf-config-summary]")
+  await p.click("[data-action=wf-validate]")
+  await p.waitForSelector("[data-status=wf-ok]")
+  assert(/4 file\(s\) chosen in the configuration, 4 to load/.test(await p.locator(".wf-plan").innerText()), "the plan loads the four files")
+  await p.click("[data-action=wf-go]")
+  await p.waitForSelector("[data-status=wf-review]", {timeout: 180000})
+  const htsReview = await p.locator("[data-status=wf-review]").innerText()
+  assert(/1 done, 0 skipped, 0 failed/.test(htsReview) && /Devices out of criterion/i.test(htsReview), "HTS run: " + htsReview.slice(0, 300))
+  await p.screenshot({path: `${OUT}/3f-hts-review.png`})
+  await p.keyboard.press("Escape"); await idle()
+  const d7 = await doc()
+  const hstat = Object.values(d7.db.values.device ?? {}).flatMap(v => Object.entries(v).filter(([k]) => /^HTS_.+_status$/.test(k)).map(([k, x]) => `${k}=${x}`))
+  const fails = hstat.filter(x => x.endsWith("=fail"))
+  assert(hstat.length === 4 * 58 && fails.length === 9 && fails.filter(x => x.startsWith("HTS_R_")).length === 4, `pass or fail per device and parameter (${hstat.length}, ${fails})`)
+  const htsWins = Object.values(d7.windows).filter(w => w.title.startsWith("HTS "))
+  assert(htsWins.length === 8, "a box plot and a distribution per parameter: " + htsWins.map(w => w.title))
+  g = await drawn(htsWins.find(w => w.title.startsWith("HTS Vt_cc") && w.type === "box").id)
+  assert(g.n === 58 && !g.errors.length && Math.abs(Number(g.rows[0][3]) - 1.06) < 0.3, `ΔVt box plot: 58 devices, median about +1 % (${g.n}, ${JSON.stringify(g.rows)}) ${g.errors}`)
+  // the graph window alone, without the floating windows above it
+  const shot = async (id, file) => {
+    await p.evaluate(id => { const pa = window.__paillasseData.app.dv.getPanel(id); pa?.api.setActive(); pa?.api.maximize() }, id)
+    await p.evaluate(() => document.querySelectorAll(".dv-resize-container").forEach(e => e.style.visibility = "hidden"))
+    await p.waitForTimeout(1500)
+    await p.screenshot({path: `${OUT}/${file}`})
+    await p.evaluate(id => { document.querySelectorAll(".dv-resize-container").forEach(e => e.style.visibility = ""); window.__paillasseData.app.dv.getPanel(id)?.api.exitMaximized() }, id)
+  }
+  await shot(htsWins.find(w => w.title.startsWith("HTS Vt_cc") && w.type === "box").id, "3g-hts-box.png")
+  g = await drawn(htsWins.find(w => w.title.startsWith("HTS Ioff") && w.type === "cdf").id)
+  assert(g.n === 58 && !g.errors.length, `ΔIoff distribution (${g.n}) ${g.errors}`)
+  await shot(htsWins.find(w => w.title.startsWith("HTS Ioff") && w.type === "cdf").id, "3h-hts-cdf.png")
+  for (const w of htsWins) await p.evaluate(id => window.__paillasse.dispatch("window.close", {id}), w.id)
+
+  step("7f", "graphs to PowerPoint, one slide per graph titled with the graph's title; a floating window minimised, exported, restored")
+  const gA = await openWin({kind: "graph", title: "Slide A: Id–Vg", selection: "meas=Id(Vg) L=0.1 die_x=0 die_y=0 lot=K2801", graph: {x: "Vg", y: "abs(Id)", ylog: true}})
+  assert((await drawn(gA)).n > 0, "graph A drawn")
+  const gB = await openWin({kind: "graph", title: "Slide B: Vt wafer maps", selection: "meas=Id(Vg) L=0.1 Vd=0.1 lot=K2801", graph: {type: "wafer", y: "Vt_maxgm"}})
+  assert((await drawn(gB)).maps === 3, "graph B: three wafer maps")
+  const groupButton = (id, sel) => p.evaluate(([id, sel]) => window.__paillasseData.app.dv.getPanel(id).group.element.querySelector(sel).click(), [id, sel])
+  await groupButton(gA, "[aria-label=float]")
+  await p.waitForTimeout(500)
+  await groupButton(gA, "[data-action=win-minimise]")
+  await p.waitForSelector(`.mdi-bar [data-minimised="${gA}"]`)
+  assert(!await p.locator(`[data-window="${gA}"]`).isVisible(), "the minimised window is hidden")
+  await p.click("[data-menu=File]"); await p.click("[data-cmd='report.export_graphs']")
+  await p.click(".dialog button:has-text('None')")
+  await p.check(`.dialog [data-win="${gA}"]`); await p.check(`.dialog [data-win="${gB}"]`)
+  const dlg = p.waitForEvent("download", {timeout: 120000})
+  await p.click("[data-action=export-graphs]")
+  const deck = await dlg
+  assert(/-graphs-.*\.pptx$/.test(deck.suggestedFilename()), "graphs file name " + deck.suggestedFilename())
+  await deck.saveAs(`${OUT}/graphs.pptx`)
+  const slides = JSON.parse(require("child_process").execFileSync(process.env.PAILLASSE_PYTHON || "python3", ["-c",
+    "import sys, json\nfrom pptx import Presentation\np = Presentation(sys.argv[1])\n" +
+    "import io\nfrom PIL import Image\n" +
+    "def ink(x):\n    im = Image.open(io.BytesIO(x.image.blob)).convert('L')\n    return round(sum(1 for v in im.getdata() if v < 200) / (im.width * im.height), 3)\n" +
+    "print(json.dumps([[s.shapes.title.text, [[round(x.width / p.slide_width, 2), ink(x)] for x in s.shapes if x.shape_type == 13]] for s in p.slides]))",
+    `${OUT}/graphs.pptx`]).toString())
+  assert(JSON.stringify(slides.map(s => s[0])) === JSON.stringify(["Slide A: Id–Vg", "Slide B: Vt wafer maps"]), "one slide per graph, titled: " + JSON.stringify(slides))
+  // [width / slide width, share of drawn (dark) pixels]: no blank picture, the minimised graph included
+  assert(slides[0][1].length === 1 && slides[0][1][0][0] > 0.4 && slides[1][1].length === 3 && slides.every(s => s[1].every(([, ink]) => ink > 0.01)),
+    "pictures: the minimised graph drawn, three wafer maps: " + JSON.stringify(slides))
+  await p.waitForSelector(`.mdi-bar [data-minimised="${gA}"]`)  // still minimised after the export
+  await p.click(`.mdi-bar [data-minimised="${gA}"]`)
+  await p.waitForSelector(".mdi-bar", {state: "detached"})
+  assert(await p.locator(`[data-window="${gA}"]`).isVisible(), "restored from the bar")
+
+  step("7g", "Edit › Preferences saved as JSON (colour order, resolution); Copy graph to the clipboard; export as SVG and PNG")
+  await p.click("[data-menu=Edit]"); await p.click("[data-cmd='edit.preferences']")
+  await p.selectOption(".dialog [data-pref=palette-preset]", "Black first (print)")
+  await p.fill(".dialog [data-pref='export.dpi']", "192"); await p.press(".dialog [data-pref='export.dpi']", "Tab")
+  await p.selectOption(".dialog [data-pref='export.clipboard']", "both")
+  await p.click(".dialog [data-pref=save]"); await idle()
+  const saved = await p.evaluate(() => fetch("api/preferences").then(r => r.json()))
+  assert(saved.palette[0] === "#000000" && saved.export.dpi === 192 && saved.version === 1, "preferences.json: " + JSON.stringify(saved).slice(0, 200))
+  // the new colour order is used at once: graph A's first lot... its curves are now black
+  await p.waitForFunction(id => {
+    const v = window.__paillasseData.app.views.get(id)
+    const ss = [...v.plots[0].sources.values()].map(s => s.data.color).filter(Boolean).flat()
+    return ss.includes("#000000")
+  }, gA)
+  await p.evaluate(id => window.__paillasseData.app.dv.getPanel(id).api.setActive(), gA)
+  await p.waitForFunction(id => window.__paillasseData.app.activeWin === id, gA)
+  await ctx.grantPermissions(["clipboard-read", "clipboard-write"])
+  await p.click("[data-menu=Edit]"); await p.click("[data-cmd='graph.copy']")
+  await p.waitForFunction(() => /Graph copied|Not copied/.test(document.body.innerText), null, {timeout: 30000})
+  const copied = await p.evaluate(async () => {
+    if (/Not copied/.test(document.body.innerText)) return {error: document.body.innerText.match(/Not copied[^\n]*/)[0]}
+    const out = {}
+    for (const it of await navigator.clipboard.read()) for (const t of it.types) {
+      const b = await it.getType(t)
+      if (t === "image/png") { const u = new Uint8Array(await b.arrayBuffer()); const dv = new DataView(u.buffer); out[t] = [dv.getUint32(16), dv.getUint32(20)] }
+      else out[t] = (await b.text()).slice(0, 80)
+    }
+    return out
+  })
+  assert(copied["image/png"] && copied["image/png"][0] > 1000, "clipboard PNG at 192 dpi (twice the screen size): " + JSON.stringify(copied))
+  assert(!copied["image/svg+xml"] || /<svg|<\?xml/.test(copied["image/svg+xml"]), "clipboard SVG: " + JSON.stringify(copied))
+  const svgDl = p.waitForEvent("download")
+  await p.click("[data-menu=File]"); await p.click("[data-cmd='graph.export_svg']")
+  const svgFile = await svgDl
+  assert(svgFile.suggestedFilename() === "Slide A_ Id–Vg.svg", "SVG file name " + svgFile.suggestedFilename())
+  await svgFile.saveAs(`${OUT}/graph.svg`)
+  const svgText = require("fs").readFileSync(`${OUT}/graph.svg`, "utf8")
+  const svgW = +svgText.match(/<svg[^>]*\swidth="(\d+)"/)[1]
+  assert(/<path|<line|<polyline/.test(svgText) && svgText.includes("Vg") && svgW > 300, "a vector picture with its axis labels, " + svgW + " px wide")
+  const pngDl = p.waitForEvent("download")
+  await p.click("[data-menu=File]"); await p.click("[data-cmd='graph.export_png']")
+  const pngFile = await pngDl
+  await pngFile.saveAs(`${OUT}/graph.png`)
+  const png = require("fs").readFileSync(`${OUT}/graph.png`)
+  const pngW = png.readUInt32BE(16), phys = png.indexOf("pHYs")
+  assert(pngW === svgW * 2, `PNG at 192 dpi is twice the SVG width: ${pngW} vs ${svgW}`)
+  assert(phys > 0 && Math.round(png.readUInt32BE(phys + 4) * 0.0254) === 192, "the PNG records 192 dpi")
+  // the same graph's data to Excel: points, one row per curve, a wide table on a shared x
+  const xlDl = p.waitForEvent("download")
+  await p.click("[data-menu=File]"); await p.click("[data-cmd='graph.export_data']")
+  await p.waitForSelector(".dialog [data-action=export-all]", {timeout: 1500}).then(b => b.click()).catch(() => {})
+  const xlFile = await xlDl
+  assert(/\.xlsx$/.test(xlFile.suggestedFilename()), "Excel file name " + xlFile.suggestedFilename())
+  await xlFile.saveAs(`${OUT}/graph.xlsx`)
+  const book = require("child_process").execFileSync("python3", ["-c",
+    "import zipfile,sys,re; z=zipfile.ZipFile(sys.argv[1]); w=z.read('xl/workbook.xml').decode(); s=z.read('xl/worksheets/sheet1.xml').decode(); print(','.join(re.findall(r'sheet name=\"([^\"]+)\"', w)), s.count('<row '))",
+    `${OUT}/graph.xlsx`]).toString().trim()
+  const [sheetList, nRows] = book.split(" ")
+  assert(/^Points,(Wide,)?Curves,About$/.test(sheetList) && +nRows > 100, `Excel sheets: ${book}`)
+  console.log(`   Excel: sheets ${sheetList}, ${+nRows - 1} points`)
+  // back to the defaults for the rest of the scenario
+  await p.evaluate(() => fetch("api/preferences", {method: "POST", headers: {"Content-Type": "application/json"}, body: "{}"}))
+  await p.click("[data-menu=Edit]"); await p.click("[data-cmd='edit.preferences']")
+  await p.click(".dialog [data-pref=reset]"); await p.click(".dialog [data-pref=save]"); await idle()
+
+  for (const id of [gA, gB]) await p.evaluate(id => window.__paillasse.dispatch("window.close", {id}), id)
+
   step(8, "report, close, reopen on a smaller screen")
   await p.click("[data-menu=File]"); await p.click("[data-cmd='report.export']")
   const dl = p.waitForEvent("download", {timeout: 90000})
@@ -212,6 +537,9 @@ function assert(c, msg) { if (!c) throw new Error("assertion failed: " + msg) }
   await file.saveAs(`${OUT}/report.pptx`)
   const before = (await doc()).order.length
   await p.waitForFunction(() => /saved/.test(document.querySelector("[data-status=sync]")?.textContent ?? ""), null, {timeout: 15000})
+  const hist = () => p.evaluate(() => JSON.stringify({steps: window.__paillasse.steps, pos: window.__paillasse.pos}))
+  const histBefore = await hist()
+  const docBefore = JSON.stringify(await doc())
   await p.click("[data-menu=File]"); await p.click("[data-cmd='workspace.close']")
   await p.waitForSelector("text=no workspace")
   await p.setViewportSize({width: 1100, height: 700})
@@ -222,12 +550,18 @@ function assert(c, msg) { if (!c) throw new Error("assertion failed: " + msg) }
   const after = await doc()
   assert(after.order.length === before && Object.keys(after.excluded).length === byRule, "windows and exclusions restored")
   await p.screenshot({path: `${OUT}/4-reopened-small.png`})
-  // undo history survives the reopen: undo the report settings, then the TDDB window
-  assert(await p.evaluate(() => window.__paillasse.undoStack.length) >= 5, "undo history restored")
-  await p.keyboard.press("Control+z"); await p.keyboard.press("Control+z")
-  assert((await doc()).order.length === before - 1, "undo after reopening closes the last window opened")
-  await p.keyboard.press("Control+y"); await p.keyboard.press("Control+y")
-  assert((await doc()).order.length === before, "redo")
+  // the whole undo history survives the reopen, step for step
+  assert(await hist() === histBefore, "undo history restored identical")
+  assert(await p.evaluate(() => window.__paillasse.pos) >= 5, "undo history restored")
+  // undo back to the last window opened or closed, then redo everything: the document is as it was
+  let undone = 0
+  while ((await doc()).order.length === before) {
+    assert(await p.evaluate(() => window.__paillasse.canUndo), "a window was opened or closed in this session")
+    await p.keyboard.press("Control+z"); undone++
+  }
+  assert(Math.abs((await doc()).order.length - before) === 1, "undo after reopening opens or closes one window")
+  for (let i = 0; i < undone; i++) await p.keyboard.press("Control+y")
+  assert(JSON.stringify(await doc()) === docBefore, "redo gives the document back exactly")
 
   step(9, "a second user finds the workspace and opens it read-only")
   const bob = await ctx.newPage()

@@ -76,11 +76,20 @@ def drift_of(c: dict, prof: dict, opts: dict) -> dict | None:
     t = np.asarray(arr[xname], float)
     y = np.asarray(arr[p], float)
     phase = np.asarray(arr["phase"], float) if "phase" in arr else np.zeros(t.size)
+    ok = np.isfinite(t) & np.isfinite(y)  # a missing point is dropped, not the device
+    t, y, phase = t[ok], y[ok], phase[ok]
     st = phase == 0
+    if not st.any():
+        return None
     if prof.get("is_shift"):
-        d = y.copy()
+        # a shift is analysed as a magnitude: PMOS NBTI shifts are negative (Vt moves away from 0);
+        # the sign is the one the stress phase ends with, so recovery keeps its direction
+        sgn = -1.0 if float(np.median(y[st][-3:])) < 0 else 1.0
+        d = y * sgn
     elif opts.get("relative", prof.get("relative", True)):
         y0 = y[st][0]
+        if y0 == 0:
+            return None  # no reference value: a relative drift has no meaning
         d = np.abs(y - y0) / abs(y0) * 100.0
     else:
         d = np.abs(y - y[st][0])
@@ -180,19 +189,21 @@ def analyse(curves: list[dict], profiles: dict, jedec: dict, options: dict) -> d
     # every stress point after the reference point; weights from the measurement noise (estimated from
     # second differences) plus a relative term; each device has its own time shift u_i (random effect)
     floor = 0.02 * dc
-    P = []
+    blocks = []
     sec = []
-    for k, d in enumerate(devs):
+    for k, d in enumerate(devs):  # one block of rows per device, built with numpy
         m = d["t"] > d["t_ref"]
-        for t_, D_ in zip(d["t"][m], d["D"][m]):
-            P.append((d["g"], d["V"], d["T"], t_, D_, d["t_ref"], k))
+        nm = int(m.sum())
+        if nm:
+            blocks.append(np.column_stack([np.full(nm, d["g"], float), np.full(nm, d["V"], float), np.full(nm, d["T"], float),
+                                           d["t"][m], d["D"][m], np.full(nm, d["t_ref"], float), np.full(nm, k, float)]))
         if d["D"].size >= 3:
             sec.append(np.abs(np.diff(d["D"], 2)))
+    P = np.concatenate(blocks) if blocks else np.zeros((0, 7))
     if len(P) < 5:
         return {"error": "too few drift points", "devices": len(devs)}
     noise = 1.4826 * float(np.median(np.concatenate(sec))) / math.sqrt(6) if sec else 0.0
     noise = max(noise, 1e-3 * dc)
-    P = np.array(P, float)
     G, V, T, t, D, tref, dev_i = (P[:, i] for i in range(7))
     gi = G.astype(int)
     di = dev_i.astype(int)

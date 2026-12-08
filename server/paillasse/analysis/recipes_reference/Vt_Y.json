@@ -1,0 +1,23 @@
+{
+ "name": "Vt_Y",
+ "label": "Vt by the Y-function, Id/sqrt(gm) (Ghibaudo 1988)",
+ "unit": "V",
+ "reference": "G. Ghibaudo, \"New method for the extraction of MOSFET parameters\", Electronics Letters 24 (9), 543-545, 1988",
+ "description": "Y = Id/sqrt(gm) is linear in Vg in strong inversion and does not depend on mobility attenuation. Vt is where the straight line fitted to Y above the gm peak crosses zero, minus Vd/2.",
+ "needs": {"meas": "Id(Vg)", "secondary": "lin"},
+ "params": {"fit_from_peak": 0.1, "fit_span": 0.3},
+ "steps": [
+  {"name": "i", "expr": "abs(y)"},
+  {"name": "gm", "expr": "d(i, x)"},
+  {"name": "k", "expr": "argmax(gm)"},
+  {"name": "Y", "expr": "where(gm > 0, i / sqrt(gm), nan)"},
+  {"name": "lo", "expr": "x[k] + fit_from_peak"},
+  {"name": "hi", "expr": "lo + fit_span"},
+  {"name": "v0", "expr": "root(x, Y, lo, hi)"}
+ ],
+ "result": "v0 - attr('Vd', 0) / 2",
+ "construction": [
+  {"type": "point", "x": "x[k]", "y": "i[k]", "label": "max gm"},
+  {"type": "point", "x": "v0", "y": "0", "label": "Y = 0"}
+ ]
+}

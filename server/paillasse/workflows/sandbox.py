@@ -29,7 +29,8 @@ FORBIDDEN_NAMES = {"eval", "exec", "compile", "open", "__import__", "globals", "
 FORBIDDEN_ATTRS = {"load", "loads_file", "loadtxt", "genfromtxt", "fromfile", "fromregex", "memmap", "save", "savez",
                    "savez_compressed", "savetxt", "tofile", "dump", "ctypes", "ctypeslib", "lib", "f2py", "testing",
                    "distutils", "DataSource", "os", "sys", "subprocess", "builtins", "importlib", "shutil", "pathlib",
-                   "io", "format", "format_map", "mro", "gi_frame", "f_globals", "f_locals", "f_back", "tb_frame", "cr_frame"}
+                   "io", "format", "format_map", "mro", "gi_frame", "ag_frame", "cr_frame", "f_globals", "f_locals", "f_builtins",
+                   "f_back", "tb_frame", "tb_next", "bltns", "codecs", "inspect", "enum"}
 RUNNER = Path(__file__).with_name("runner.py")
 MAX_OUTPUT = 200_000
 

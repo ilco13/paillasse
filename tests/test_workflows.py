@@ -23,7 +23,7 @@ def ref(name):
 
 def test_reference_workflows_are_valid():
     names = sorted(p.stem for p in REFERENCE.glob("*.json"))
-    assert names == ["hci-qualification", "mos-vt-ss-ion"]
+    assert names == ["hci-qualification", "hts-stress-voiding", "mos-vt-ss-ion"]
     for n in names:
         assert validate(ref(n)) == []
 
@@ -92,6 +92,13 @@ def test_library_versions_forks_and_shared(infra):
     ("'{0.__class__}'.format(1)", "not allowed"),
     ("def f():\n    global x", "global and nonlocal"),
     ("x = (", "syntax error"),
+    # modules re-export modules: re.enum.bltns is `builtins`, json.codecs opens files
+    ("import re\nre.enum.bltns.eval('6*7')", ".enum is not allowed"),
+    ("import json\njson.codecs.open('/etc/hostname')", ".codecs is not allowed"),
+    ("import numpy\nnumpy.char.overrides.inspect", "not allowed"),
+    # names the syntax check does not know: the module view refuses any module but the numpy ones
+    ("import json\nprint(json.decoder)", "the module json.decoder) is not available"),
+    ("import re\nprint(re.copyreg)", "is not available in scripts"),
 ])
 def test_sandbox_refuses(code, why):
     r = sandbox.run(code, {}, lambda m, a: None)
@@ -133,6 +140,11 @@ paillasse.result(statistics.median([1, 2, 3]) * params['k'])
     assert "time limit" in r["error"]
     r = sandbox.run("a = np.ones(10**10)", {}, handler)
     assert "MemoryError" in r["error"]
+    # the numpy submodules scripts use stay reachable
+    r = sandbox.run("import numpy as n\nprint(round(float(n.linalg.norm(n.ones(4))), 3), n.random.default_rng(1).random() < 1,"
+                    " n.polynomial.polynomial.polyfit([0, 1, 2], [1, 3, 5], 1).round(3).tolist(), n.fft.fft([1, 0]).real.tolist())",
+                    {}, handler)
+    assert r["ok"] and r["stdout"] == "2.0 True [1.0, 2.0] [1.0, 1.0]\n", r
 
 
 @pytest.fixture()
@@ -169,3 +181,17 @@ paillasse.result({'n': n['value'], 'lo': n['ci'][0], 'hi': n['ci'][1], 'lines': 
     assert client.post("/api/workflows/save", json={"folder": "shared", "workflow": wf}, headers=ADMIN).json()["version"] == 1
     assert client.post("/api/workflows/fork", json={"folder": "shared", "name": wf["name"]}, headers=H).json()["version"] == 1
     assert client.get("/api/workflows/schema", headers=H).json()["$id"] == "paillasse-workflow/1"
+
+
+def test_script_editor_check_and_api(client):
+    """The script editor underlines what the sandbox refuses, by line, and completes the paillasse API."""
+    r = client.post("/api/scripts/check", json={"code": "x = 1\nimport os\nprint(x.__class__)\n"}, headers=H).json()
+    assert {e["line"] for e in r["errors"]} == {2, 3}
+    assert any("import os is not allowed" in e["message"] for e in r["errors"])
+    assert client.post("/api/scripts/check", json={"code": "def f(:\n"}, headers=H).json()["errors"][0]["line"] == 1
+    assert client.post("/api/scripts/check", json={"code": "import numpy as np\nprint(np.pi)\n"}, headers=H).json() == {"errors": []}
+    api = client.get("/api/scripts/api", headers=H).json()
+    m = {x["name"]: x for x in api["methods"]}
+    assert {"curves", "extract", "tag", "untag", "open_window", "table", "result"} <= set(m)
+    assert m["extract"]["signature"] == "extract(recipe, ids=None, **params)" and "recipe" in m["extract"]["doc"]
+    assert "numpy" in api["modules"] and "os" not in api["modules"]

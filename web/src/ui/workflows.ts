@@ -4,13 +4,15 @@
 
 import {api} from "../api.ts"
 import {registry, store, type WorkflowRun} from "../store.ts"
-import {app} from "./app.ts"
+import {app, showWindow} from "./app.ts"
 import {loadQuery, openDataSelector} from "./dataselector.ts"
 import {confirmDialog, dialog, download, h, toast} from "./dom.ts"
 import {fmt, visibleIds} from "../data.ts"
 import {commandLog} from "./sidebar.ts"
+import {configDialog, configSummary} from "./wfconfig.ts"
+import {codeEditor, type CodeEditor} from "./code.ts"
 import {
-  defaults, hashOf, plan, queryLabel, recorder, run, runScript, slugName, startRecording, stopRecording, workflowFromSteps,
+  configure, effectiveBindings, hashOf, paramFiles, plan, queryLabel, recorder, run, runScript, slugName, startRecording, stopRecording, workflowFromSteps,
   type Binding, type PlanRow, type RunReport, type WfRef, type Workflow,
 } from "../workflows/engine.ts"
 
@@ -94,12 +96,23 @@ function blankWorkflow(): Workflow {
 
 // ------------------------------------------------------------------ run: bind, adapt, validate, run, review
 
-export async function runDialog(wf: Workflow, ref: WfRef, preset?: {params: Record<string, any>; bindings: Record<string, Binding>; exact?: boolean}) {
+/** Run a workflow: its configuration window first (when it has parameters), then the run window.
+ * Rerun exactly skips the configuration: it uses the parameters of the earlier run. */
+export async function runDialog(wf: Workflow, ref: WfRef, preset?: {params: Record<string, any>; bindings: Record<string, Binding>; exact?: boolean; configured?: boolean}) {
   if (!app.ws || app.ws.readonly) return toast("Open a workspace you can edit first", "warning")
-  const params: Record<string, any> = {...defaults(wf), ...(preset?.params ?? {})}
+  if (wf.params.length && !preset?.exact && !preset?.configured) {
+    const p = await configDialog(wf, ref, preset?.params)
+    if (!p) return
+    preset = {bindings: preset?.bindings ?? {}, params: p, configured: true}
+  }
+  return runStages(wf, ref, preset)
+}
+
+async function runStages(wf: Workflow, ref: WfRef, preset?: {params: Record<string, any>; bindings: Record<string, Binding>; exact?: boolean}) {
+  const params: Record<string, any> = configure(wf, preset?.params ?? {})
   const bindings: Record<string, Binding> = {}
   const loaded = visibleIds().length > 0
-  for (const i of wf.inputs) bindings[i.name] = preset?.bindings?.[i.name] ?? (loaded ? {kind: "loaded"} : i.example ? {kind: "query", query: i.example} : {kind: "loaded"})
+  for (const i of wf.inputs) bindings[i.name] = i.from_param ? {kind: "loaded"} : preset?.bindings?.[i.name] ?? (loaded ? {kind: "loaded"} : i.example ? {kind: "query", query: i.example} : {kind: "loaded"})
   await dialog(`${preset?.exact ? "Rerun exactly" : "Run"} — ${wf.title} (v${wf.version})`, close => {
     const stage = h("div", {class: "wf-stages"})
     const steps = ["Bind", "Adapt", "Validate", "Run", "Review"]
@@ -107,7 +120,14 @@ export async function runDialog(wf: Workflow, ref: WfRef, preset?: {params: Reco
     setStage(0)
     // Bind
     const bind = h("div", {class: "wf-bind"}, h("div", {class: "section"}, "Inputs"))
+    const eff = effectiveBindings(wf, params, bindings)
     for (const inp of wf.inputs) {
+      if (inp.from_param) {
+        const files = paramFiles(wf, params, inp.from_param)
+        bind.append(h("div", {class: "wf-input", "data-input": inp.name}, h("b", {}, inp.label ?? inp.name),
+          h("div", {class: files.length ? "" : "warn-text"}, files.length ? `${eff.notes[inp.name]}: ${files.map(f => f.slice(f.lastIndexOf("/") + 1)).join(", ")}` : "No file chosen: choose them in the configuration.")))
+        continue
+      }
       const name = `bind-${inp.name}`
       const radio = (kind: string, label: string, b: () => Binding, on: boolean, disabled = false) => h("label", {class: "check"},
         h("input", {type: "radio", name, checked: on, disabled, "data-bind": kind, onchange: () => { bindings[inp.name] = b(); invalidate() }}), ` ${label}`)
@@ -117,18 +137,12 @@ export async function runDialog(wf: Workflow, ref: WfRef, preset?: {params: Reco
         h("div", {}, radio("loaded", `the data loaded in this workspace (${visibleIds().length} curves)`, () => ({kind: "loaded"}), cur.kind === "loaded", !loaded)),
         inp.example ? h("div", {}, radio("example", `the recorded data: ${queryLabel(inp.example)}`, () => ({kind: "query", query: inp.example}), cur.kind === "query" && JSON.stringify((cur as any).query) === JSON.stringify(inp.example))) : "",
         preset?.bindings?.[inp.name]?.kind === "query" && JSON.stringify((preset.bindings[inp.name] as any).query) !== JSON.stringify(inp.example) ? h("div", {}, radio("run", `the data of the earlier run: ${queryLabel((preset.bindings[inp.name] as any).query)}`, () => preset!.bindings[inp.name], true)) : "",
-        h("div", {}, h("button", {onclick: async () => { await openDataSelector(); bindings[inp.name] = {kind: "loaded"}; close(null); runDialog(wf, ref, {params, bindings}) }}, "Load other data…"))))
+        h("div", {}, h("button", {onclick: async () => { await openDataSelector(); bindings[inp.name] = {kind: "loaded"}; close(null); runDialog(wf, ref, {params, bindings, configured: true}) }}, "Load other data…"))))
     }
-    // Parameters
-    const pbox = h("div", {class: "form"})
-    if (wf.params.length) bind.append(h("div", {class: "section"}, "Parameters"), pbox)
-    for (const p of wf.params) {
-      const set = (v: any) => { params[p.name] = v; invalidate() }
-      const input = p.type === "choice" ? h("select", {"data-param": p.name, onchange: (e: Event) => set((e.target as HTMLSelectElement).value)}, ...(p.choices ?? []).map(c => h("option", {value: c, selected: c === params[p.name]}, String(c))))
-        : p.type === "boolean" ? h("input", {type: "checkbox", "data-param": p.name, checked: !!params[p.name], onchange: (e: Event) => set((e.target as HTMLInputElement).checked)})
-        : h("input", {"data-param": p.name, value: String(params[p.name] ?? ""), onchange: (e: Event) => { const v = (e.target as HTMLInputElement).value; set(p.type === "number" ? (v.trim() === "" ? null : Number(v)) : v) }})
-      pbox.append(h("label", {}, `${p.label ?? p.name}${p.unit ? ` (${p.unit})` : ""}`, input))
-    }
+    // Configuration (set in the configuration window)
+    if (wf.params.length) bind.append(h("div", {class: "section"}, "Configuration"),
+      h("table", {class: "grid wf-config-summary", "data-status": "wf-config-summary"}, ...configSummary(wf, params).map(r => h("tr", {"data-param": r.name}, h("td", {}, r.label), h("td", {}, r.value)))),
+      h("button", {"data-action": "wf-configure", onclick: () => { close(null); runDialog(wf, ref, {params, bindings}) }}, "Change the configuration…"))
     const planBox = h("div", {class: "wf-plan"})
     const review = h("div", {class: "wf-review"})
     let validated = false
@@ -187,7 +201,7 @@ function reviewView(r: WorkflowRun, rep?: RunReport) {
     workflow: r.workflow, version: r.version, "workflow hash": x.wf_hash ?? "", by: r.by, at: r.at.slice(0, 19).replace("T", " "),
     "data hash": r.data_hash, app: r.app_version, params: JSON.stringify(r.params), adaptations: r.adaptations.join("; ") || "none"}]))
   const wins = (x.windows ?? []).filter((id: string) => store.doc.windows[id])
-  if (wins.length) box.append(h("div", {class: "row"}, ...wins.map((id: string) => h("button", {onclick: () => { app.dv?.getPanel(id)?.api.setActive(); app.activeWin = id }}, store.doc.windows[id].title))))
+  if (wins.length) box.append(h("div", {class: "row"}, ...wins.map((id: string) => h("button", {onclick: () => { showWindow(id); app.activeWin = id }}, store.doc.windows[id].title))))
   return box
 }
 
@@ -230,9 +244,16 @@ export async function editorDialog(wf0: Workflow, ref: WfRef | null) {
   await dialog(`Workflow editor — ${wf.title}${ref ? ` (${ref.folder}, v${wf.version})` : " (new)"}`, close => {
     const meta = h("div", {class: "form wf-meta"})
     const stepsBox = h("div", {class: "wf-steps"})
-    const json = h("textarea", {class: "wf-json", spellcheck: false, "aria-label": "workflow JSON", rows: 24}) as HTMLTextAreaElement
     const msg = h("div", {class: "muted", "data-status": "wf-validate"})
-    const sync = () => { json.value = JSON.stringify(wf, null, 1) }
+    // the whole file as JSON: edits are read back when they parse (a pause in typing)
+    let fromJson = false, jsonTimer = 0, syncing = false
+    const readJson = (v: string) => {
+      try { wf = JSON.parse(v); fromJson = true; renderSteps(); fromJson = false; msg.textContent = "JSON read"; msg.className = "muted" }
+      catch (e) { msg.textContent = `JSON: ${(e as Error).message}`; msg.className = "warn-text" }
+    }
+    const json = codeEditor({value: "", lang: "json", label: "workflow JSON", cls: "wf-json", minLines: 24,
+      onChange: v => { if (syncing) return; clearTimeout(jsonTimer); jsonTimer = window.setTimeout(() => readJson(v), 500) }})
+    const sync = () => { if (fromJson) return; syncing = true; json.value = JSON.stringify(wf, null, 1); syncing = false }
     const field = (k: "title" | "name" | "description", label: string) => {
       const e = h(k === "description" ? "textarea" : "input", {value: (wf as any)[k] ?? "", "aria-label": k, rows: 2, oninput: () => { (wf as any)[k] = (e as HTMLInputElement).value; sync() }}) as HTMLInputElement
       if (k === "description") e.value = wf.description ?? ""
@@ -252,19 +273,16 @@ export async function editorDialog(wf0: Workflow, ref: WfRef | null) {
           h("button", {onclick: () => { wf.steps.splice(i, 1); sync(); renderSteps() }}, "Remove"))
         stepsBox.append(row)
         if (s.script !== undefined) {
-          const ta = h("textarea", {class: "wf-code", spellcheck: false, rows: Math.min(14, s.script.split("\n").length + 1), oninput: (e: Event) => { s.script = (e.target as HTMLTextAreaElement).value; sync() }}) as HTMLTextAreaElement
-          ta.value = s.script
-          stepsBox.append(ta)
+          const ed = codeEditor({value: s.script, lang: "python", label: `script of step ${s.id}`, cls: "wf-code", minLines: Math.min(14, s.script.split("\n").length + 1), maxHeight: "420px",
+            onChange: v => { s.script = v; sync() }})
+          ed.element.dataset.step = s.id
+          stepsBox.append(ed.element)
         }
       })
       stepsBox.append(h("div", {class: "row"},
         h("button", {onclick: () => { wf.steps.push({id: `s${wf.steps.length + 1}`, label: "Script", script: "# the paillasse API: see Help › Script console\n"}); sync(); renderSteps() }}, "Add a script step"),
         h("button", {onclick: () => { wf.params.push({name: `p${wf.params.length + 1}`, type: "number", default: 0}); sync() }}, "Add a parameter (then edit the JSON)")))
     }
-    json.addEventListener("change", () => {
-      try { wf = JSON.parse(json.value); renderSteps(); msg.textContent = "JSON read"; msg.className = "muted" }
-      catch (e) { msg.textContent = `JSON: ${(e as Error).message}`; msg.className = "warn-text" }
-    })
     sync(); renderSteps()
     const validate = async () => {
       const r = await api("workflows/validate", {workflow: wf})
@@ -277,7 +295,7 @@ export async function editorDialog(wf0: Workflow, ref: WfRef | null) {
       if (ref && ref.folder !== "user" && folder === "user") wf.forked_from = {folder: ref.folder, owner: ref.owner, name: ref.name, version: wf0.version}
       if (await validate() && await saveWorkflow(wf, folder)) close(null)
     }
-    return {body: h("div", {class: "wf-editor"}, h("div", {}, meta, stepsBox), h("div", {}, h("div", {class: "section"}, "File (JSON, schema paillasse-workflow/1)"), json, msg)),
+    return {body: h("div", {class: "wf-editor"}, h("div", {}, meta, stepsBox), h("div", {}, h("div", {class: "section"}, "File (JSON, schema paillasse-workflow/1)"), json.element, msg)),
       foot: [h("button", {onclick: () => close(null)}, "Cancel"), h("button", {"data-action": "wf-check", onclick: validate}, "Validate"),
         ...(app.admin ? [h("button", {onclick: () => save("shared")}, "Save to shared")] : []),
         h("button", {class: "primary", "data-action": "wf-save", onclick: () => save("user")}, ref?.folder === "user" ? "Save as new version" : "Save in my folder")]}
@@ -346,17 +364,11 @@ export const consoleState = {code: EXAMPLES[0][1], apply: true, history: [] as s
 
 export class ConsoleView {
   element: HTMLElement
-  code: HTMLTextAreaElement
+  code: CodeEditor
   out: HTMLElement
   constructor() {
-    this.code = h("textarea", {class: "console-code", spellcheck: false, "aria-label": "script", rows: 12}) as HTMLTextAreaElement
-    this.code.value = consoleState.code
-    this.code.addEventListener("input", () => { consoleState.code = this.code.value })
-    this.code.addEventListener("keydown", e => {
-      e.stopPropagation()
-      if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); this.run() }
-      if (e.key === "Tab") { e.preventDefault(); const s = this.code.selectionStart; this.code.setRangeText("    ", s, this.code.selectionEnd, "end"); consoleState.code = this.code.value }
-    })
+    this.code = codeEditor({value: consoleState.code, lang: "python", label: "script", cls: "console-code", minLines: 10,
+      onChange: v => { consoleState.code = v }, onRun: () => this.run()})
     this.out = h("div", {class: "console-out", "data-status": "console"})
     const ex = h("select", {"aria-label": "examples", onchange: (e: Event) => {
       const i = Number((e.target as HTMLSelectElement).value)
@@ -369,7 +381,7 @@ export class ConsoleView {
         h("label", {class: "check", title: "Changes asked by the script (paillasse.set_attr, exclude, open_window) are applied, each as one undo step"}, apply, " apply changes"),
         h("button", {onclick: () => this.saveAs()}, "Save as workflow…"),
         h("button", {onclick: () => window.dispatchEvent(new CustomEvent("paillasse:help", {detail: "script-console"}))}, "API ?")),
-      this.code, this.out)
+      this.code.element, this.out)
   }
   update() {}
   async run() {
@@ -397,7 +409,7 @@ export function openConsole() {
   const dv = app.dv
   if (!dv) return
   const p = dv.getPanel("console")
-  if (p) { p.api.setActive(); return }
+  if (p) { showWindow(p.id); return }
   const w = Math.min(720, innerWidth - 80), hh = Math.min(560, innerHeight - 120)
   dv.addPanel({id: "console", component: "console", title: "Script console", floating: {width: w, height: hh, x: 360, y: 80}} as any)
 }

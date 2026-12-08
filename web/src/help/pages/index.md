@@ -13,7 +13,7 @@ This manual has one page per window and per command. Press [[F1]] anywhere to op
 
 ## How Paillasse works, in five sentences
 
-1. Everything you do is a named **command**; every change to your analysis is one undo step (30 steps back and forward) and is saved to your workspace as you go.
+1. Everything you do is a named **command**; every change to your analysis is one undo step (no limit on the number of steps) and is saved to your workspace as you go.
 2. A **workspace** keeps the data you loaded (each source file's path and hash), every window, every exclusion with who, when and why, and every manual value. Closing the browser loses nothing.
 3. Data is found by **facets**, not folders: technology, maskset, lot, wafer, test plan, then any attribute.
 4. Every text field (axes, filters, group by, styles) uses one small [language](language); the helper buttons write the text for you.

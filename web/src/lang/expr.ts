@@ -1,6 +1,8 @@
 // Expression and filter language (REQ-LANG-001..012). Parsed by Paillasse, never evaluated as
 // JavaScript. One language for X, Y, Y2, Filter, Secondary parameter, Group by and Style fields.
 
+import {interpAt, prepareCurve} from "./interp.ts"
+
 export type Node =
   | {k: "num"; v: number; at: number}
   | {k: "str"; v: string; at: number}
@@ -38,6 +40,7 @@ export const FUNCTIONS: Record<string, {n: [number, number]; doc: string}> = {
   max: {n: [1, 2], doc: "maximum of a curve, or of two values"},
   mean: {n: [1, 1], doc: "mean of a curve"},
   smooth: {n: [1, 2], doc: "moving average, smooth(y, n)"},
+  sg: {n: [1, 2], doc: "Savitzky–Golay smoothing, sg(y, n): a quadratic fitted to the n points around each point (any x spacing)"},
 }
 
 type Tok = {t: "num" | "name" | "op" | "str" | "end"; v: string; at: number}
@@ -265,44 +268,50 @@ export function gradient(y: Float64Array, x: Float64Array): Float64Array {
 }
 
 function smooth(y: Float64Array, n: number): Float64Array {
-  const o = new Float64Array(y.length), h = Math.max(1, Math.floor(n / 2))
-  for (let i = 0; i < y.length; i++) {
-    let s = 0, c = 0
-    for (let j = Math.max(0, i - h); j <= Math.min(y.length - 1, i + h); j++) if (Number.isFinite(y[j])) { s += y[j]; c++ }
-    o[i] = c ? s / c : NaN
+  // moving average over finite points, with running sums: O(points), whatever the window
+  const N = y.length, o = new Float64Array(N), h = Math.max(1, Math.floor(n / 2))
+  const s = new Float64Array(N + 1), c = new Float64Array(N + 1)
+  for (let i = 0; i < N; i++) { const f = Number.isFinite(y[i]); s[i + 1] = s[i] + (f ? y[i] : 0); c[i + 1] = c[i] + (f ? 1 : 0) }
+  for (let i = 0; i < N; i++) {
+    const a = Math.max(0, i - h), b = Math.min(N - 1, i + h) + 1
+    const k = c[b] - c[a]
+    o[i] = k ? (s[b] - s[a]) / k : NaN
   }
   return o
 }
 
-/** Interpolation rule shared with the server (REQ-EXT-010): bracketing points, log y when all
- * values are positive and span more than 2 decades, log x for log-spaced positive sweeps. */
-export function valueAt(x: Float64Array, y: Float64Array, x0: number): number {
-  const idx = Array.from(x.keys()).filter(i => Number.isFinite(x[i]) && Number.isFinite(y[i])).sort((a, b) => x[a] - x[b])
-  if (idx.length === 0) throw new Missing("no points")
-  const xs = idx.map(i => x[i]), ys = idx.map(i => y[i])
-  if (x0 < xs[0] || x0 > xs[xs.length - 1]) throw new Missing("out of range")
-  const ylog = ys.every(v => v > 0) && Math.max(...ys) / Math.min(...ys) > 100
-  const xlog = xs.every(v => v > 0) && xs[xs.length - 1] / xs[0] > 100 && logSpaced(xs)
-  for (let k = 0; k < xs.length; k++) {
-    if (xs[k] === x0) return ys[k]
-    if (xs[k] > x0) {
-      const tx = (v: number) => xlog ? Math.log10(v) : v
-      const ty = (v: number) => ylog ? Math.log10(v) : v
-      const t = (tx(x0) - tx(xs[k - 1])) / (tx(xs[k]) - tx(xs[k - 1]))
-      const v = ty(ys[k - 1]) + t * (ty(ys[k]) - ty(ys[k - 1]))
-      return ylog ? 10 ** v : v
+/** Savitzky–Golay on any spacing: the value at each point of the quadratic fitted (least
+ * squares) to the n points around it, the window shifted inside the curve at the ends; points
+ * with a missing value are left out of the fits (same as the server's local_poly). */
+export function savgol(x: Float64Array, y: Float64Array, n: number): Float64Array {
+  const N = y.length, o = new Float64Array(N)
+  n = Math.max(3, Math.floor(n) | 1)
+  if (N < n) return Float64Array.from(y)
+  const h = n >> 1
+  for (let i = 0; i < N; i++) {
+    const a = Math.min(Math.max(0, i - h), N - n)
+    // normal equations of y = c0 + c1 dx + c2 dx², dx = x - x[i]
+    let s0 = 0, s1 = 0, s2 = 0, s3 = 0, s4 = 0, t0 = 0, t1 = 0, t2 = 0
+    for (let j = a; j < a + n; j++) {
+      if (!Number.isFinite(y[j]) || !Number.isFinite(x[j])) continue
+      const d = x[j] - x[i], d2 = d * d
+      s0 += 1; s1 += d; s2 += d2; s3 += d2 * d; s4 += d2 * d2
+      t0 += y[j]; t1 += y[j] * d; t2 += y[j] * d2
     }
+    // c0 by Cramer's rule on the 3 x 3 system
+    const det = s0 * (s2 * s4 - s3 * s3) - s1 * (s1 * s4 - s3 * s2) + s2 * (s1 * s3 - s2 * s2)
+    o[i] = s0 < 3 || !det ? y[i] : (t0 * (s2 * s4 - s3 * s3) - s1 * (t1 * s4 - s3 * t2) + s2 * (t1 * s3 - s2 * t2)) / det
   }
-  throw new Missing("out of range")
+  return o
 }
 
-function logSpaced(xs: number[]): boolean {
-  const r: number[] = []
-  for (let i = 1; i < xs.length; i++) if (xs[i] > xs[i - 1]) r.push(Math.log10(xs[i]) - Math.log10(xs[i - 1]))
-  if (r.length < 2) return false
-  const m = r.reduce((a, b) => a + b, 0) / r.length
-  const s = Math.sqrt(r.reduce((a, b) => a + (b - m) ** 2, 0) / r.length)
-  return s < 0.25 * m
+/** Interpolation rule shared with the server (REQ-EXT-010), see interp.ts. */
+export function valueAt(x: Float64Array, y: Float64Array, x0: number): number {
+  const p = prepareCurve(x, y)
+  if (p.xs.length === 0) throw new Missing("no points")
+  const v = interpAt(p, x0)
+  if (Number.isNaN(v)) throw new Missing("out of range")
+  return v
 }
 
 function reduceArr(v: Val, kind: "first" | "last" | "max" | "min" | "mean"): number {
@@ -323,11 +332,12 @@ export function evaluate(n: Node, ctx: EvalCtx): Val {
     case "num": return n.v
     case "str": return n.v
     case "name": {
+      // own names only: "constructor" or "__proto__" are not Object's members here
       const a = ctx.array(n.v)
-      if (a) return a
+      if (a instanceof Float64Array) return a
       const v = ctx.attr(n.v)
-      if (v !== undefined) return v
-      const s = ctx.saved?.[n.v]
+      if (v === null || (v !== undefined && typeof v !== "object" && typeof v !== "function")) return v
+      const s = ctx.saved && Object.hasOwn(ctx.saved, n.v) ? ctx.saved[n.v] : undefined
       if (s && (ctx.depth ?? 0) < 8) return evaluate(parseExpr(s), {...ctx, depth: (ctx.depth ?? 0) + 1})
       throw new Missing(`'${n.v}' missing on this curve`)
     }
@@ -358,6 +368,11 @@ export function evaluate(n: Node, ctx: EvalCtx): Val {
           if (!isArr(a[0])) throw new Missing("smooth needs a curve")
           return smooth(a[0], typeof a[1] === "number" ? a[1] : 5)
         }
+        case "sg": {
+          const x = ctx.array(ctx.xname)
+          if (!isArr(a[0]) || !x || x.length !== a[0].length) throw new Missing("sg needs a curve")
+          return savgol(x, a[0], typeof a[1] === "number" ? a[1] : 7)
+        }
       }
       throw new Missing(`unknown function ${n.f}`)
     }
@@ -378,7 +393,8 @@ export function evaluate(n: Node, ctx: EvalCtx): Val {
           // align on x
           const xr = o.array(o.xname), xh = ctx.array(ctx.xname)
           if (!xr || !xh) throw new Missing("reference curve has no x")
-          return map1(xh, xv => { try { return valueAt(xr, ref, xv) } catch { return NaN } })
+          const pr = prepareCurve(xr, ref) // sorted once, not once per point
+          return map1(xh, xv => interpAt(pr, xv))
         }
         return ref
       }

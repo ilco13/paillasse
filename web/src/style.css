@@ -45,8 +45,10 @@ input.err, .field.err input { border-color: var(--err); }
 .dropdown { position: relative; display: inline-block; }
 
 /* desktop (dockview) */
-#desktop { position: relative; min-height: 0; overflow: hidden; }
+#desktop { position: relative; min-height: 0; overflow: hidden; isolation: isolate; } /* floating windows (z-index 999 + 2n, growing as they are raised) stay under the menus and dialogs */
 #desktop .dv-root { height: 100%; }
+.mdi-bar { position: absolute; left: 8px; bottom: 6px; z-index: 2000; display: flex; flex-wrap: wrap; gap: 4px; max-width: calc(100% - 16px); }
+.mdi-bar button { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; box-shadow: 0 2px 8px rgba(0, 0, 0, .2); }
 .dockview-theme-light, .dockview-theme-dark { --dv-background-color: var(--bg); }
 .pane { height: 100%; overflow: auto; background: var(--panel); }
 .pane.graph { display: flex; flex-direction: column; overflow: hidden; }
@@ -220,13 +222,98 @@ kbd { font-family: var(--mono); font-size: 11px; border: 1px solid var(--line); 
 .wf-input { padding: 4px 0 8px; border-bottom: 1px dashed var(--line); }
 .wf-plan tr.done td.st { color: var(--ok); font-weight: 600; }
 .wf-plan tr.failed td { color: var(--err); }
+.dialog.wf-config-dlg { width: min(1100px, 96vw); }
+.wf-config { display: grid; gap: 6px; }
+.wf-ptable td { vertical-align: middle; }
+.wf-ptable td input.num { width: 70px; }
+.wf-ptable tr.wf-all td { background: var(--hover); }
+.wf-config-summary td:first-child { color: var(--muted); padding-right: 12px; }
+.fp-btn { max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+.fp-btn.empty { border-color: var(--err); color: var(--err); }
+.fp-btn.warn { border-color: #D55E00; }
+.fp-pop { position: fixed; z-index: 3000; width: 500px; max-height: 330px; display: flex; flex-direction: column; gap: 4px; padding: 6px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 6px 24px rgba(0, 0, 0, .25); }
+.fp-list { overflow: auto; flex: 1; min-height: 80px; }
+.fp-folder { display: block; font-weight: 600; margin-top: 4px; }
+.fp-file { display: block; padding: 1px 0 1px 18px; white-space: nowrap; }
+.fp-file.missing { color: var(--err); }
+.fp-pop .row { display: flex; gap: 6px; justify-content: flex-end; }
 .wf-out, .console-out pre { white-space: pre-wrap; font-family: var(--mono); font-size: 12px; margin: 4px 0; }
 .wf-editor { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; min-width: 900px; }
+.recipe-editor { display: grid; grid-template-columns: 260px 1fr; gap: 12px; min-width: 900px; }
+.recipe-list { display: flex; flex-direction: column; gap: 2px; max-height: 60vh; overflow: auto; }
+.recipe-item { text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.recipe-item.sel { outline: 2px solid var(--accent, #2a6df4); }
+.recipe-try { max-height: 30vh; overflow: auto; }
+.recipe-try table { margin-top: 6px; }
+.recipe-help table { font-size: 12px; }
+[data-status="recipe"] { white-space: pre-wrap; margin: 4px 0; }
 .wf-step { display: flex; gap: 6px; align-items: center; padding: 2px 0; }
 .wf-step.off { opacity: .5; }
 .wf-step input:not([type]) { flex: 1; }
-.wf-json, .wf-code, .console-code { width: 100%; box-sizing: border-box; font-family: var(--mono); font-size: 12px; tab-size: 4; }
-.wf-json { min-height: 420px; }
+/* code editor (CodeMirror): syntax colours for the light and dark themes */
+.code-editor { width: 100%; box-sizing: border-box; }
+.code-editor .cm-editor { min-height: calc(var(--cm-min-lines, 6) * 17px + 8px); max-height: var(--cm-max-height, none); }
+.code-editor.wf-json .cm-editor { height: 440px; }
+.code-editor.wf-code { margin: 2px 0 8px; }
+.cm-api-doc { max-width: 420px; white-space: pre-wrap; font-size: 12px; padding: 4px 6px; }
+.tok-keyword, .tok-operatorKeyword, .tok-controlKeyword { color: #8b3fb0; font-weight: 600; }
+.tok-string, .tok-string2 { color: #1b7f3b; }
+.tok-number, .tok-bool, .tok-atom { color: #b25e00; }
+.tok-comment { color: #7a8190; font-style: italic; }
+.tok-variableName.tok-definition, .tok-function { color: #1f5fbf; }
+.tok-propertyName { color: #0f6f86; }
+.tok-className, .tok-typeName { color: #a3460b; }
+.tok-invalid { color: var(--err); }
+.dark .tok-keyword, .dark .tok-operatorKeyword, .dark .tok-controlKeyword { color: #d49cff; }
+.dark .tok-string, .dark .tok-string2 { color: #8fd18f; }
+.dark .tok-number, .dark .tok-bool, .dark .tok-atom { color: #f0b35a; }
+.dark .tok-comment { color: #8a91a0; }
+.dark .tok-variableName.tok-definition, .dark .tok-function { color: #79b8ff; }
+.dark .tok-propertyName { color: #6fd3e6; }
+.dark .tok-className, .dark .tok-typeName { color: #ff9e64; }
 .pane.console { display: flex; flex-direction: column; gap: 6px; padding: 6px; overflow: hidden; }
-.console-code { flex: 0 0 auto; min-height: 180px; resize: vertical; }
+.console-code { flex: 0 0 auto; }
+.console-code .cm-editor { max-height: 45vh; }
 .console-out { flex: 1; overflow: auto; border-top: 1px solid var(--line); padding-top: 4px; }
+
+/* Load data: Files and By lot tabs */
+.dialog.dataselector { width: min(1100px, 96vw); }
+.ds-tabs { display: flex; gap: 4px; margin-bottom: 8px; }
+.ds-tabs button { border-radius: 6px 6px 0 0; }
+.ds-tabs button.on { background: var(--accent-bg); font-weight: 600; }
+.ds-files-tab { display: flex; flex-direction: column; gap: 6px; }
+.ds-bar { display: flex; gap: 6px; }
+.ds-bar input[type=search] { flex: 1; min-width: 120px; }
+.ds-files { border: 1px solid var(--line); border-radius: 6px; height: 52vh; overflow: auto; font-size: 12px; }
+.ds-src { position: sticky; top: 0; background: var(--panel); padding: 4px 6px; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 4px; z-index: 1; }
+.ds-src .twisty { padding: 0 4px; border: 0; background: none; }
+.ds-dir { display: block; padding: 4px 6px 2px 14px; font-weight: 600; }
+.ds-empty { padding: 6px 22px; }
+.ds-file { display: grid; grid-template-columns: 18px minmax(180px, 2fr) minmax(170px, 1.6fr) minmax(0, 1.3fr) minmax(0, 2fr) 92px; gap: 8px; align-items: center; padding: 2px 6px 2px 30px; cursor: pointer; }
+.ds-file:hover { background: var(--hover); }
+.ds-file.on { background: var(--accent-bg); }
+.ds-file.err { color: var(--muted); cursor: default; grid-template-columns: auto auto 1fr; }
+.ds-err { color: #b3261e; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ds-name { font-family: var(--mono, monospace); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ds-tags .tag { display: inline-block; padding: 0 5px; margin-right: 3px; border-radius: 8px; background: var(--hover); }
+.ds-set { font-size: 11px; padding: 0 6px; justify-self: start; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.ds-file > .n { text-align: right; }
+.ds-tags { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.ds-meas { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@container (max-width: 700px) { .ds-meas { display: none; } }
+@media (max-width: 800px) { .ds-file { grid-template-columns: auto 1fr auto; } .ds-tags, .ds-meas, .ds-set { display: none; } }
+
+/* Edit › Preferences */
+.prefs-dialog .body { max-height: 72vh; overflow: auto; min-width: 640px; }
+.prefs h3 { margin: 14px 0 6px; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted, #6b7280); }
+.prefs h3:first-child { margin-top: 0; }
+.pref-row { display: grid; grid-template-columns: 210px auto; align-items: center; gap: 2px 10px; margin: 5px 0; }
+.pref-row .pref-help { grid-column: 2; font-size: 11px; }
+.pal-list, .fixed-list { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.pal-item { display: inline-flex; align-items: center; gap: 1px; border: 1px solid var(--line, #d0d4da); border-radius: 4px; padding: 1px 2px; }
+.pal-item .pal-n { font-size: 10px; color: var(--muted, #6b7280); min-width: 1.2em; text-align: right; }
+.pal-item input[type=color], .fixed-item input[type=color] { width: 26px; height: 20px; padding: 0; border: none; background: none; }
+.fixed-item { display: inline-flex; gap: 3px; align-items: center; }
+button.mini { padding: 0 5px; font-size: 11px; line-height: 18px; min-width: 0; }
+.prefs-dialog .foot { display: flex; gap: 6px; }

@@ -2,6 +2,7 @@
 // source of truth: the helper writes into the field; Enter applies; Escape restores the last
 // valid text. Autocompletion, inline errors pointing at the faulty part, and a small preview.
 
+import {prefs} from "../prefs.ts"
 import {FUNCTIONS, LangError, parseExpr} from "../lang/expr.ts"
 import {formatGroupBy, parseFilter, parseGroupBy, STATS} from "../lang/filter.ts"
 import {attr, fieldsFor, fmt, unitFor, type FieldInfo} from "../data.ts"
@@ -27,7 +28,7 @@ function history(kind: string): string[] {
 }
 function remember(kind: string, v: string) {
   if (!v.trim()) return
-  localStorage.setItem(HIST_KEY + kind, JSON.stringify([v, ...history(kind).filter(x => x !== v)].slice(0, 12)))
+  localStorage.setItem(HIST_KEY + kind, JSON.stringify([v, ...history(kind).filter(x => x !== v)].slice(0, prefs.historySize)))
 }
 
 export function validate(kind: FieldKind, v: string): LangError | null {

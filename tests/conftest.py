@@ -1,9 +1,6 @@
-"""Shared fixtures. The mock data is generated once per test run (about 25 s) into a temporary
-data root, or taken from PAILLASSE_TEST_DATA (a data root that already holds hdf5/truth.json)."""
+"""Shared fixtures. The data are the example HDF5 files (examples/hdf5) and their true values."""
 
 import json
-import os
-import shutil
 import sys
 from pathlib import Path
 
@@ -13,19 +10,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
 
 from paillasse.config import load_config  # noqa: E402
 from paillasse.infra.factory import build  # noqa: E402
-from paillasse.mock.generator import generate  # noqa: E402
 
 SECRET = "test-secret"
 
 
+EXAMPLES = Path(__file__).resolve().parents[1] / "examples" / "hdf5"
+
+
 @pytest.fixture(scope="session")
-def hdf5_dir(tmp_path_factory) -> Path:
-    given = os.environ.get("PAILLASSE_TEST_DATA")
-    if given and (Path(given) / "hdf5" / "truth.json").exists():
-        return Path(given) / "hdf5"
-    out = tmp_path_factory.mktemp("hdf5")
-    generate(out)
-    return out
+def hdf5_dir() -> Path:
+    """The example HDF5 files (committed, read-only) and their true values."""
+    assert (EXAMPLES / "truth.json").exists(), "examples/hdf5 is missing: run scripts/make_example_data.py"
+    return EXAMPLES
 
 
 @pytest.fixture(scope="session")
@@ -34,14 +30,10 @@ def truth(hdf5_dir) -> dict:
 
 
 @pytest.fixture()
-def root(tmp_path, hdf5_dir) -> Path:
-    """A fresh data root whose hdf5/ points at the generated data (symlink, or a copy on Windows)."""
+def root(tmp_path) -> Path:
+    """A fresh data root (empty data folder); the examples are read from examples/hdf5."""
     r = tmp_path / "data"
     r.mkdir()
-    try:
-        (r / "hdf5").symlink_to(hdf5_dir, target_is_directory=True)
-    except OSError:
-        shutil.copytree(hdf5_dir, r / "hdf5")
     load_config(r)  # creates the layout and default config
     return r
 
@@ -57,13 +49,8 @@ def infra(cfg):
 
 
 @pytest.fixture(scope="session")
-def session_infra(tmp_path_factory, hdf5_dir):
-    r = tmp_path_factory.mktemp("sroot")
-    try:
-        (r / "hdf5").symlink_to(hdf5_dir, target_is_directory=True)
-    except OSError:
-        shutil.copytree(hdf5_dir, r / "hdf5")
-    return build(load_config(r), SECRET)
+def session_infra(tmp_path_factory):
+    return build(load_config(tmp_path_factory.mktemp("sroot")), SECRET)
 
 
 def truth_key(attrs: dict) -> str:

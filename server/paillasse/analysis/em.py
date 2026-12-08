@@ -17,24 +17,41 @@ import numpy as np
 from scipy import stats as sps
 
 from . import stats
+from .interp import crossing, scale_modes
 
 K_B = 8.617333262e-5
 
 
-def detect(t: np.ndarray, r: np.ndarray, crit_pct: float, open_ratio: float) -> dict:
-    """First time ΔR/R0 reaches the criterion (linear interpolation between samples), or an open."""
+def detect(t: np.ndarray, r: np.ndarray, crit_pct: float, open_ratio: float, r0: float | None = None) -> dict:
+    """First time ΔR/R0 reaches the criterion, or an open. Between two readouts the time is
+    interpolated with the common rule (log t for log-spaced readouts, see interp.crossing).
+    R0 is the pre-stress resistance when given (attribute R0), else the median of the first readouts.
+    A line already failed at its first readout is a failure there, never a survivor."""
+    t, r = np.asarray(t, float), np.asarray(r, float)
+    ok = np.isfinite(t) & np.isfinite(r)  # a missing readout is skipped: it is neither a failure nor R0
+    t, r = t[ok], r[ok]
+    if r.size == 0:
+        return {"t": 0.0, "failed": False, "R0": float(r0) if r0 else math.nan, "mode": "no readout", "dR_end_pct": math.nan}
     n0 = max(1, min(3, r.size))
-    r0 = float(np.median(r[:n0]))
+    if r0 is None or not r0 > 0:
+        r0 = float(np.median(r[:n0]))
     rel = (r - r0) / r0 * 100
-    over = np.nonzero((rel >= crit_pct) | (r >= open_ratio * r0))[0]
-    if over.size == 0 or over[0] == 0:
+    bad = (rel >= crit_pct) | (r >= open_ratio * r0)
+    over = np.nonzero(bad)[0]
+    if over.size and over[0] == 0 and r.size > 1 and not bad[1]:
+        over = over[1:]  # a single high first readout that the next one does not confirm: a glitch
+    if over.size == 0:
         return {"t": float(t[-1]), "failed": False, "R0": r0, "mode": "survivor", "dR_end_pct": float(rel[-1])}
     i = int(over[0])
+    if i == 0:
+        return {"t": float(t[0]), "failed": True, "R0": r0, "mode": "failed before first readout",
+                "dR_end_pct": float(rel[-1])}
+    xm, _ = scale_modes(t, r)
     jump = rel[i] > 3 * crit_pct or r[i] >= open_ratio * r0
     if not jump:
-        f = (crit_pct - rel[i - 1]) / (rel[i] - rel[i - 1]) if rel[i] != rel[i - 1] else 1.0
-        return {"t": float(t[i - 1] + min(max(f, 0.0), 1.0) * (t[i] - t[i - 1])), "failed": True, "R0": r0,
-                "mode": "criterion", "dR_end_pct": float(rel[-1])}
+        tf, _, _ = crossing(crit_pct, t[i - 1], t[i], rel[i - 1], rel[i], xm, "lin")
+        tf = min(max(tf, float(t[i - 1])), float(t[i]))
+        return {"t": tf, "failed": True, "R0": r0, "mode": "criterion", "dR_end_pct": float(rel[-1])}
     # the line jumped (void or open) between two samples: extrapolate the drift trend before the jump
     # to the criterion (power law in t), kept inside the interval where the failure happened
     mode = "open" if r[i] >= open_ratio * r0 else "criterion"
@@ -60,7 +77,8 @@ def analyse(curves: list[dict], jedec: dict, options: dict) -> dict:
     rows = []
     for c in curves:
         a = c["attrs"]
-        ev = detect(np.asarray(c["x"], float), np.asarray(c["y"], float), float(o["criterion_pct"]), float(o["open_ratio"]))
+        ev = detect(np.asarray(c["x"], float), np.asarray(c["y"], float), float(o["criterion_pct"]), float(o["open_ratio"]),
+                    float(a["R0"]) if a.get("R0") else None)
         row = {"id": c["id"], "lot": a.get("lot"), "device": a.get("device"), "j": float(a.get("j_MA_cm2", a.get("j", 0)) or 0),
                "T": float(a.get("T", 0) or 0), "material": a.get("material"), **ev, "auto": {"t": ev["t"], "failed": ev["failed"]}}
         ov = (o.get("overrides") or {}).get(c["id"])
@@ -75,6 +93,10 @@ def analyse(curves: list[dict], jedec: dict, options: dict) -> dict:
     js = sorted({r["j"] for r in rows_ok})
     Ts = sorted({r["T"] for r in rows_ok})
     warnings = []
+    early_fail = [r for r in rows if r["failed"] and r["t"] <= 0]
+    if early_fail:
+        warnings.append(f"{len(early_fail)} line(s) had already failed at the first readout (t = 0): they are failures, "
+                        "but with no failure time they are left out of the fit. Check them in the table.")
     fit_n = bool(o["fit_n"]) and len(js) > 1
     fit_ea = bool(o["fit_Ea"]) and len(Ts) > 1
     if o["fit_n"] and not fit_n:
@@ -136,7 +158,7 @@ def analyse(curves: list[dict], jedec: dict, options: dict) -> dict:
     lj_use = math.log((float(o["use_j"]) - o["jcrit"]) / (j_ref - o["jcrit"])) if float(o["use_j"]) > o["jcrit"] else float("nan")
     ix_use = 1 / (K_B * (float(o["use_T"]) + 273.15)) - 1 / (K_B * (T_ref + 273.15))
     off_use = (0 if fit_n else -float(o["n"]) * lj_use) + (0 if fit_ea else float(o["Ea"]) * ix_use)
-    lot_rows = []
+    lot_rows, disagree = [], []
     for gi, lot in enumerate(lots):
         x = np.zeros(len(names))
         x[gi] = 1.0
@@ -147,12 +169,21 @@ def analyse(curves: list[dict], jedec: dict, options: dict) -> dict:
             x[names.index("Ea")] = ix_use
         t50, lo50, hi50 = ft.log_quantile(x_ref, 0.0, 0.5, level)
         tu, lou, hiu = ft.log_quantile(x, off_use, p_line, level)
+        lr_q = ft.lr_log_quantile(x, off_use, p_line, level, (lou, hiu)) if math.isfinite(tu) else None
+        if stats.intervals_disagree((lou, hiu), lr_q):
+            disagree.append(lot)
         m = [r for r in sel if (r["lot"] == lot or not o["per_lot"])]
         lot_rows.append({"lot": lot, "n": len(m), "n_fail": sum(r["failed"] for r in m),
                          "t50_ref_h": math.exp(t50), "t50_ci": [math.exp(lo50), math.exp(hi50)],
                          "factor": math.exp(ft.b[gi] - ft.b[0]),
-                         "t_use_h": math.exp(tu), "t_use_ci": [math.exp(lou), math.exp(hiu)]})
-    worst = min(lot_rows, key=lambda r: r["t_use_ci"][0])["lot"] if len(lot_rows) > 1 else None
+                         "t_use_h": math.exp(tu), "t_use_ci": [math.exp(lou), math.exp(hiu)],
+                         "t_use_ci_lr": [math.exp(lr_q[0]), math.exp(lr_q[1])] if lr_q else None})
+    worst = min(lot_rows, key=lambda r: min(r["t_use_ci"][0], (r["t_use_ci_lr"] or r["t_use_ci"])[0]))["lot"] if len(lot_rows) > 1 else None
+    if disagree:
+        warnings.append(f"Wald and likelihood-ratio intervals on the lifetime at use disagree ({', '.join(map(str, disagree))}; "
+                        f"{sum(r['failed'] for r in sel)} failures): use the likelihood-ratio interval.")
+    if ft.warning:
+        warnings.append(f"Fit: {ft.warning}.")
 
     # lognormal plot per (lot, condition)
     plot = []

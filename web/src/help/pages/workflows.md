@@ -6,8 +6,8 @@ A workflow is a recorded or written sequence of steps that can be run again on o
 
 | part | what |
 |---|---|
-| inputs | typed **slots** for data (today: a data load), with what they need (test plan, measurements, fields) and the recorded data as an example |
-| params | named values with a type, unit and default (`number`, `text`, `boolean`, `choice`); steps use them as `${name}` |
+| inputs | typed **slots** for data (today: a data load), with what they need (test plan, measurements, fields) and the recorded data as an example; or `from_param`: the HDF5 files chosen in the [configuration](#configuration) |
+| params | the [configuration](#configuration): named values with a type, unit, default and help (`number`, `text`, `boolean`, `choice`, `files`, `table`); steps use them as `${name}`, scripts as `params['name']` |
 | steps | named commands (the same as the menus, so each is undoable) or **scripts** run in the server sandbox |
 | adapt | adaptation rules: `field_alias` (a field under another name), `skip_if_empty` (skip a step that finds no curves), `param_from_data` (fill an empty parameter from the data, e.g. `min(Vd_stress) / 1.8`) |
 | outputs | the windows, tables and report the workflow produces |
@@ -21,11 +21,37 @@ The format is JSON, schema `paillasse-workflow/1` (Workflow › Workflow editor 
 - **Edit** — the [workflow editor](#editor).
 - **Script** — a step can be Python run on the server (see [Script console](script-console)); the console's **Save as workflow…** turns a script into a workflow.
 
-## Running: Bind → Adapt → Validate → Run → Review
+## Configuration window {#configuration}
 
-**Workflow › Run a workflow…** lists the library; **Run…** opens the run dialog.
+Every workflow with parameters starts with its **configuration window**, before anything runs. A parameter is one of:
 
-1. **Bind** each input to the data loaded in this workspace, to the recorded data (loaded at run time), or load other data. Set the parameters.
+| type | in the window | value |
+|---|---|---|
+| `number`, `text` | a field | the number or text |
+| `boolean` | a check box | true or false |
+| `choice` | a drop-down list of the `choices` | the chosen one |
+| `files` | a drop-down list of the HDF5 files of the data folders, with a check box each and a filter (lot, test plan, name); several may be chosen | the list of paths |
+| `table` | a table with one row per item and one column per setting (each column one of the types above, files included); **Add a row**, ✕ removes one; a files column has an **Every row** list above the rows that sets the same files on all of them | the list of rows |
+
+**Defaults** restores the values the workflow was written with. The configuration you last used with a workflow comes back the next time you run it (in this browser). **Next: check and run ›** opens the run dialog, which shows the configuration; **Change the configuration…** goes back to it. A file chosen in a configuration that is no longer in the data folders is shown as *not found*.
+
+To give your own workflow a configuration, declare its `params` in the [editor](#editor), for example a table:
+
+```
+{"name": "checks", "type": "table", "label": "Parameters to compare",
+ "columns": [{"name": "parameter", "type": "choice", "choices": ["Vt_cc", "Ioff"]},
+             {"name": "before", "type": "files"}, {"name": "after", "type": "files"},
+             {"name": "criterion", "type": "number", "default": 10}],
+ "default": [{"parameter": "Vt_cc", "before": [], "after": [], "criterion": 10}]}
+```
+
+An input with `"from_param": "checks"` is bound to every file of that table: the files not loaded yet are loaded when the run starts.
+
+## Running: Configure → Bind → Adapt → Validate → Run → Review
+
+**Workflow › Run a workflow…** lists the library; **Run…** opens the [configuration window](#configuration), then the run dialog.
+
+1. **Bind** each input to the data loaded in this workspace, to the recorded data (loaded at run time), or load other data. An input that takes its files from the configuration shows them and how many are still to load.
 2. **Adapt** — the rules are applied to the bound data: renamed fields, skipped steps, parameters from the data. Every adaptation is listed.
 3. **Validate (dry run)** shows the plan: each step, what it will do, how many curves it finds, and whether it is *ok*, *adapted*, *skipped* or in *error*. Nothing has changed yet. **Run** is enabled only when nothing is in error.
 4. **Run** executes the steps in order and shows their progress. A failing step stops the run; the steps already done stay (each one undoable).
@@ -43,7 +69,7 @@ Each run is recorded in the workspace: workflow, folder and version, a hash of t
 |---|---|---|
 | My workflows | you | your recordings, edits and forks |
 | Shared (team) | administrators only | workflows the team uses; others fork them |
-| Reference | nobody (shipped) | *MOS Vt, SS, Ion per geometry* and *HCI qualification (JEDEC)* |
+| Reference | nobody (shipped) | *MOS Vt, SS, Ion per geometry*, *HCI qualification (JEDEC)* and *HTS / Stress Voiding* |
 
 Versions are **immutable**: saving writes the next version, and every version stays runnable. **Fork** copies a version into your folder and remembers where it came from. Administrators can **Publish to shared**. **Export** and **Import a file…** exchange workflow files. On the company infrastructure the same library sits on the shared storage.
 
@@ -54,6 +80,7 @@ Versions are **immutable**: saving writes the next version, and every version st
 ## Reference workflows
 
 - **MOS Vt, SS, Ion per geometry**: extracts Vt (constant current, parameter `i_ref`), SS and Ion, plots each against L as box plots coloured by `group`, and makes a table of medians per geometry with a script. Adaptations: L and W under other names; Ion skipped without saturation curves.
+- **HTS / Stress Voiding (before and after bake)**: see [HTS / stress voiding](hts).
 - **HCI qualification (JEDEC)**: the degradation analysis with the HCI profile and the JEDEC settings, then a script that gives PASS/FAIL per lot against the mission, marked "not per JEDEC" when the lifetime is extrapolated more than two decades.
 
 {{command:workflow.library}}
