@@ -2,6 +2,8 @@
 
 - **Start with `docs/spec/handover.md`**: architecture, where each feature lives, the invariants
   not to break, and how to verify.
+- **Direction and team rules: `docs/spec/agents.md`** (in French): recipes, analyses and workflows as
+  composable bricks, one permanent branch per agent, an integrator who merges into `main`.
 - Spec: `docs/spec/mockup.md` (mockup) and the full spec it links to; coverage in `docs/spec/requirements.md`.
 - Layout: `server/paillasse/` (FastAPI backend, aiohttp proxy, analysis, workspaces),
   `web/` (TypeScript, Vite, BokehJS through `web/src/graphs/adapter.ts` only, dockview), `tests/`
